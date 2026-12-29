@@ -1,14 +1,33 @@
-# Audi A8 D4 MMI 3G+ (K0942_4) — wired Apple CarPlay research (RX22 port)
+# Audi A8 D4 MMI 3G+ (K0942_4) — native wired Apple CarPlay (RX22 port)
 
-This is a working fork / adapted copy of RX22 (`johnsonliu51/audi-mmi3g-research`)
-for Audi A8 D4 MMI 3G+ `HN+R_EU_AU_K0942_4`, focused on native wired CarPlay
-over the iPhone USB mux interface.
+Working fork/adaptation of RX22 (`johnsonliu51/audi-mmi3g-research`) for
+Audi A8 D4 MMI 3G+ `HN+R_EU_AU_K0942_4`, targeting **native wired CarPlay over
+USB** (no Bluetooth pairing needed).
 
-Current status, discoveries, blockers and next steps are in
-[`HANDOFF-K0942.md`](HANDOFF-K0942.md).
+## Status (2026-12-29)
 
-Notes:
-- No MFi identity/certificates, device pair records, private keys or raw logs
-  are included in this repository.
-- Upstream license and headers are preserved (`LICENSE`, SPDX headers).
-- Build QNX target binaries with `r11/build-qnx.sh` (see handoff for env vars).
+- USB CarPlay personality (`APPLE_MODE4_REQUEST`, config 6) works.
+- Lockdown Pair + iPhone Trust works; pair record persistence works.
+- `StartSession` + TLS to lockdownd + `StartService com.apple.carkit.service`
+  work when USB does not stall.
+- **Current blocker:** random QNX `libusbdi` bulk OUT NAK/timeouts (0.5–45 s)
+  during TLS/request sends; no run has reached `iap2_path=paired_carkit` yet.
+- SSH access to the test MMI was lost after a power cycle (boot hook not yet
+  verified; SSH card may need reinsertion).
+- Full details, test matrix, pitfalls and next steps: [`HANDOFF-K0942.md`](HANDOFF-K0942.md).
+
+## Layout
+
+- `r11/port/stack_test.c` — `--receiver` main flow, pair persistence, retries.
+- `r11/port/native/src/lockdown.c` — Lockdown RPC, StartSession/TLS/StartService.
+- `r11/port/native/src/phone.c` — USB ↔ mux TCP stream; current tree is
+  single-threaded pump + randomized per-process source port.
+- `r11/port/protocol/usbmux_host.c` — mux/TCP emulation, send gating, timeouts.
+- `r11/port/native/src/usb_qnx.c` — QNX `libusbdi` bulk IN/OUT.
+- `r11/port/r8_pair.h` — fresh pair record generation.
+- `r11/build-qnx.sh` — QNX build script (see handoff for env vars).
+
+## Not included
+
+No MFi identity/certificates, `pair.plist`, private keys, raw logs or VIN.
+Upstream `LICENSE` and SPDX headers are preserved.
