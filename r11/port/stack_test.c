@@ -996,10 +996,10 @@ static void *ncm_tx_worker(void *arg){
   net->tx_head=(net->tx_head+1)%NCM_TXQ;net->tx_count--;pthread_mutex_unlock(&net->tx_lock);
   size=mmi_ntb16_encode_aligned(wire,ntb->tx_max<sizeof wire?ntb->tx_max:sizeof wire,
        frame,len,net->stream.sequence,net->stream.packet,ntb->alignment,ntb->divisor,ntb->remainder);
+  net->stream.sequence++;
   if(!size){puts("ncm_out_failure=negotiated_frame_size");net->failed=1;continue;}
   rc=bulk_write(net->b,wire,size);
   if(rc<0){net->tx_dropped++;if(net->tx_dropped<=20)printf("ncm_tx_drop=%u bytes=%lu\n",net->tx_dropped,(unsigned long)len);continue;}
-  net->stream.sequence++;
  }
  return NULL;
 }

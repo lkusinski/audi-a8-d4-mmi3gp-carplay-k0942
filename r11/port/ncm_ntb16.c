@@ -16,8 +16,8 @@ size_t mmi_ntb16_encode_aligned(uint8_t *out, size_t capacity, const uint8_t *fr
         return 0;
     table = ((12u+alignment-1)/alignment)*alignment;
     data = table+16;
-    /* The negotiated remainder describes the payload after the Ethernet header. */
-    data += (divisor+remainder-(data+14)%divisor)%divisor;
+    /* Match bmw-cic-mmi ncm_build_ntb16: datagram offset mod divisor == remainder. */
+    while (data % divisor != remainder % divisor) data++;
     block = data+length;
     if (block>65535u) return 0;
     transfer = block + (block % packet_size == 0 ? 1u : 0u);
