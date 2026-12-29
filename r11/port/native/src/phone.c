@@ -6,13 +6,52 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-struct cp_phone { mmi_mux_host host;struct cp_usb *usb;unsigned streams,live_events;mmi_mux_connection_handle service;uint32_t sequence;uint64_t last; };
+#include <pthread.h>
+struct cp_phone {
+    mmi_mux_host host;struct cp_usb *usb;unsigned streams,live_events;
+    mmi_mux_connection_handle service;uint32_t sequence;uint64_t last;
+    unsigned char rxbuf[65536];size_t rx_head,rx_tail,rx_count;
+    pthread_mutex_t rx_lock;int rx_lock_init;volatile int rx_stop,rx_error;
+    int rx_thread_started;pthread_t rx_thread;
+};
 struct connection { struct cp_phone *phone;mmi_mux_connection_handle handle; };
 static uint64_t now(void)
 { struct timespec t;if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;return (uint64_t)t.tv_sec*1000+(unsigned)t.tv_nsec/1000000; }
 static uint32_t left(struct cp_phone *p,uint64_t start,uint32_t timeout)
 { uint64_t t=now();if (!t || t<p->last || t<start || t-start>=timeout) return 0;p->last=t;return timeout-(uint32_t)(t-start); }
 static int dbg_tx_count, dbg_rx_count;
+static void *rx_worker(void *arg)
+{
+    struct cp_phone *p=arg;unsigned char b[512];
+    while (!p->rx_stop) {
+        size_t n=0,i,lim;int rc=cp_usb_read(p->usb,b,sizeof b,&n,100);
+        if (rc<0) { p->rx_error=1;break; }
+        if (!n) continue;
+        if (dbg_rx_count<80) {
+            lim=n<160?n:160;
+            printf("USB_RX n=%lu hex=",(unsigned long)n);
+            for(i=0;i<lim;i++)printf("%02x",(unsigned)b[i]);
+            if(lim<n)printf("...");
+            putchar('\n');fflush(stdout);dbg_rx_count++;
+        }
+        pthread_mutex_lock(&p->rx_lock);
+        if (n>sizeof(p->rxbuf)-p->rx_count) n=sizeof(p->rxbuf)-p->rx_count;
+        for (i=0;i<n;i++) { p->rxbuf[p->rx_tail]=b[i];p->rx_tail=(p->rx_tail+1)%sizeof(p->rxbuf); }
+        p->rx_count+=n;
+        pthread_mutex_unlock(&p->rx_lock);
+    }
+    return NULL;
+}
+static size_t rx_pop(struct cp_phone *p,unsigned char *out,size_t cap)
+{
+    size_t n,i;
+    pthread_mutex_lock(&p->rx_lock);
+    n=p->rx_count<cap?p->rx_count:cap;
+    for (i=0;i<n;i++) { out[i]=p->rxbuf[p->rx_head];p->rx_head=(p->rx_head+1)%sizeof(p->rxbuf); }
+    p->rx_count-=n;
+    pthread_mutex_unlock(&p->rx_lock);
+    return n;
+}
 static int send_usb(void *p,const uint8_t *data,size_t length,uint32_t timeout)
 {
     struct cp_phone *phone=p;
@@ -54,25 +93,37 @@ static void mux_diagnostic(void *context,const char *event,uint32_t a,uint32_t b
         fprintf(stderr,"%s a=%lu b=%lu\n",event,(unsigned long)a,(unsigned long)b);
 }
 static void close_usb(void *p)
-{ struct cp_phone *phone=p;cp_usb_close(phone->usb);phone->usb=NULL; }
+{
+    struct cp_phone *phone=p;
+    phone->rx_stop=1;
+    if (phone->rx_thread_started) { pthread_join(phone->rx_thread,NULL);phone->rx_thread_started=0; }
+    if (phone->usb) cp_usb_close(phone->usb);
+    phone->usb=NULL;
+    if (phone->rx_lock_init) { pthread_mutex_destroy(&phone->rx_lock);phone->rx_lock_init=0; }
+}
 static int pump(struct cp_phone *p,uint64_t start,uint32_t timeout)
 {
-    unsigned char b[8192];size_t n=0;int rc;uint32_t remaining=left(p,start,timeout);
+    unsigned char b[8192];size_t n=0;uint32_t remaining=left(p,start,timeout);
+    uint64_t t0;
     if (!remaining) return -2;if (remaining>250) remaining=250;
-    { uint64_t t0=now(); rc=cp_usb_read(p->usb,b,sizeof(b),&n,remaining); uint64_t t1=now();
-      if (t1>=t0 && t1-t0>20)
-          printf("pump_rx t=%lu dt=%lu rc=%d n=%lu\n",(unsigned long)t1,(unsigned long)(t1-t0),rc,(unsigned long)n); }
-    p->last=now();if (!p->last || p->last<start) return -1;
-    if (rc<0) { fprintf(stderr,"usbmux_bulk_read_failed result=%d\n",rc);mmi_mux_host_transport_failed(&p->host,p->last);return -1; }
-    if (n && dbg_rx_count<80) {
-        size_t i,lim=n<160?n:160;
-        printf("USB_RX n=%lu hex=",(unsigned long)n);
-        for(i=0;i<lim;i++)printf("%02x",(unsigned) b[i]);
-        if(lim<n)printf("...");
-        putchar('\n');fflush(stdout);dbg_rx_count++;
+    t0=now();
+    for (;;) {
+        n=rx_pop(p,b,sizeof b);
+        if (n) break;
+        if (p->rx_error) {
+            fprintf(stderr,"usbmux_bulk_read_failed result=-1\n");
+            p->last=now();if(!p->last)return -1;
+            mmi_mux_host_transport_failed(&p->host,p->last);return -1;
+        }
+        { uint64_t t=now();
+          if (!t) return -1;
+          if (t>=t0 && t-t0>=remaining) break; }
+        { struct timespec d={0,1000000L};nanosleep(&d,NULL); }
     }
+    p->last=now();if (!p->last || p->last<start) return -1;
     if (n && mmi_mux_host_feed(&p->host,b,n,p->last)<0) return -1;
-    if (mmi_mux_host_tick(&p->host,p->last)<0) return -1;return 0;
+    if (mmi_mux_host_tick(&p->host,p->last)<0) return -1;
+    return 0;
 }
 static int pair_begin(void *context,uint64_t until)
 {
@@ -139,6 +190,12 @@ struct cp_phone *cp_phone_open(const struct cp_usb_info *info,char *error,size_t
     if (!p) { if (capacity && error) error[0]=0;return NULL; }
     p->usb=cp_usb_open(info,error,capacity);if (!p->usb) { free(p);return NULL; }
     puts("usbmux_pipes=acquired configuration_confirmed=1");
+    if (pthread_mutex_init(&p->rx_lock,NULL)) { cp_usb_close(p->usb);free(p);return NULL; }
+    p->rx_lock_init=1;
+    if (pthread_create(&p->rx_thread,NULL,rx_worker,p)) {
+        pthread_mutex_destroy(&p->rx_lock);cp_usb_close(p->usb);free(p);return NULL;
+    }
+    p->rx_thread_started=1;
     memset(&t,0,sizeof(t));t.context=p;t.write_all=send_usb;t.close_transport=close_usb;t.diagnostic=mux_diagnostic;
     if (mmi_mux_host_init(&p->host,&t)) { close_usb(p);free(p);return NULL; }
     { uint64_t seed=now() ^ (uint64_t)(uintptr_t)p * UINT64_C(0x9e3779b97f4a7c15);
