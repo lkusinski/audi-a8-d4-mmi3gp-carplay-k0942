@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #define _POSIX_C_SOURCE 200112L
 #include "../include/cp_phone.h"
+#include "../include/usb_recover_qnx.h"
 #include "protocol/usbmux_host.h"
 #include <time.h>
 #include <stdlib.h>
@@ -178,7 +179,7 @@ static ptrdiff_t send_stream(void *context,const uint8_t *data,size_t length,uin
         n=0;rc=mmi_mux_host_send(&p->host,c->handle,data,length,&n,now());
         if (rc==MMI_MUX_HOST_TIMEOUT) {
             uint64_t t=now();
-            if (!t || t>=retry_until) { fprintf(stderr,"mux_stream_send_timeout retries=%d\n",retries);return -1; }
+            if (!t || t>=retry_until) { fprintf(stderr,"mux_stream_send_timeout retries=%d\n",retries);mmi_usb_mark_hang();return -1; }
             if (retries++<8) printf("mux_send_retry=%d\n",retries);
             /* Pump RX/ACK between OUT attempts; this is what unblocks a
              * phone that stopped draining OUT while we did not process IN. */

@@ -110,13 +110,101 @@ static void hc_unmap(volatile uint32_t *r)
 {
     munmap_device_memory((void *)r, 0x100);
 }
+#define USBCMD 0
+#define USBSTS 1
 #define USBINTR 2
+#define FRINDEX 3
+#define PERIODICLISTBASE 5
+#define ASYNCLISTADDR 6
+#define CONFIGFLAG 0x10
 #define PORTSC 0x11
+#define CMD_RUN 0x1u
+#define CMD_FULL_RESET 0x2u
+#define CMD_LISTS 0x30u
+#define CMD_DOORBELL 0x40u
+#define CMD_LIGHT_RESET 0x80u
+#define CMD_KEEP 0x00ff0b00u
+#define USBSTS_ADVANCE 0x20u
+#define USBSTS_HCH 0x1000u
+#define USBSTS_LISTS 0xc000u
+#define INTR_DRIVER 0x33u
 #define PORT_CONNECTED 0x1u
+#define PORT_ENABLED 0x4u
 #define PORT_CHANGES 0x2au
 #define PORT_POWER 0x1000u
 #define PORT_OWNER 0x2000u
 #define HCS_PPC 0x10u
+static unsigned ehci_ports(volatile uint32_t *r);
+static int reg_wait(volatile uint32_t *reg, uint32_t mask, uint32_t want, int ms)
+{
+    int t;
+    for (t = 0; (*reg & mask) != want; t += 5) {
+        if (t >= ms) return -1;
+        sleep_ms(5);
+    }
+    return 0;
+}
+static int ehci_walks(volatile uint32_t *r, unsigned op)
+{
+    int ok;
+    r[op + USBCMD] |= CMD_DOORBELL;
+    ok = reg_wait(&r[op + USBCMD], CMD_DOORBELL, 0, 100) == 0;
+    r[op + USBSTS] = USBSTS_ADVANCE;
+    return ok;
+}
+static int ehci_stuck_locked(volatile uint32_t *r, unsigned op)
+{
+    if (!(r[op + CONFIGFLAG] & 1)) return 0;
+    if (r[op + USBSTS] & USBSTS_HCH) return 1;
+    return (r[op + USBCMD] & CMD_DOORBELL) && reg_wait(&r[op + USBCMD], CMD_DOORBELL, 0, 50) != 0;
+}
+/* Stop, reset (light or full HCRESET), restore lists and ports as devu-ehci does. */
+static int ehci_start_over(volatile uint32_t *r, unsigned op, uint32_t bit, uint32_t was, uint32_t head,
+                           uint32_t frames)
+{
+    volatile uint32_t *cmd = &r[op + USBCMD], *sts = &r[op + USBSTS], *port = &r[op + PORTSC];
+    uint32_t ports[4] = {0}, run = (was & CMD_KEEP) | CMD_RUN;
+    unsigned i, n = ehci_ports(r);
+    int t, halted, cleared, ok;
+    for (i = 0; i < n; i++) ports[i] = port[i] & (PORT_POWER | PORT_OWNER);
+    r[op + USBINTR] = 0;
+    *cmd = was & ~(CMD_RUN | CMD_LISTS | CMD_DOORBELL);
+    halted = reg_wait(sts, USBSTS_HCH, USBSTS_HCH, 1000) == 0;
+    *cmd = bit;
+    cleared = reg_wait(cmd, bit, 0, 1000) == 0;
+    r[op + PERIODICLISTBASE] = frames | 2;
+    r[op + ASYNCLISTADDR] = head;
+    *cmd = run;
+    if (bit == CMD_FULL_RESET) {
+        r[op + CONFIGFLAG] = 1;
+        for (i = 0; i < n; i++)
+            port[i] = (port[i] & ~(PORT_CHANGES | PORT_POWER | PORT_OWNER)) | ports[i];
+    }
+    ok = reg_wait(sts, USBSTS_HCH, 0, 1000) == 0;
+    for (t = 0; t < 100; t++) {
+        *cmd = run | CMD_LISTS;
+        sleep_ms(10);
+        if ((*cmd & CMD_LISTS) == CMD_LISTS && (*sts & USBSTS_LISTS) == USBSTS_LISTS) break;
+    }
+    ok = ok && t < 100 && ehci_walks(r, op);
+    printf("usb_recover: EHCI %s ok=%d USBCMD=%08x USBSTS=%08x\n",
+           bit == CMD_FULL_RESET ? "full_reset" : "light_reset", ok, (unsigned)*cmd, (unsigned)*sts);
+    return ok;
+}
+static int ehci_revive_locked(volatile uint32_t *r, unsigned op, int full)
+{
+    volatile uint32_t *cmd = &r[op + USBCMD];
+    uint32_t head = r[op + ASYNCLISTADDR] & ~0x1fu;
+    uint32_t frames = r[op + PERIODICLISTBASE] & ~0xfffu, was = *cmd;
+    int ok;
+    if (!(r[op + CONFIGFLAG] & 1)) return -1;
+    if (!head || !frames) { fprintf(stderr, "usb_recover: EHCI lists not found\n"); return -1; }
+    if (!full && !(*cmd & CMD_RUN) && !ehci_stuck_locked(r, op) && ehci_walks(r, op)) return 0;
+    ok = !full && ehci_start_over(r, op, CMD_LIGHT_RESET, was, head, frames);
+    if (!ok) ok = ehci_start_over(r, op, CMD_FULL_RESET, was, head, frames);
+    r[op + USBINTR] = (*cmd & CMD_DOORBELL) ? INTR_DRIVER & ~USBSTS_ADVANCE : INTR_DRIVER;
+    return ok ? 1 : -1;
+}
 static unsigned ehci_op(volatile uint32_t *r)
 {
     unsigned op = (r[0] & 0xff) / 4;
@@ -165,22 +253,31 @@ int mmi_ehci_port_cycle(void)
 {
     volatile uint32_t *r;
     unsigned op = 0, i, t, cut = 0;
-    int pci, rc = -1;
+    int pci, rc = -1, stuck;
     if (!(r = ehci_open(&pci, &op))) return -1;
     if (!(r[1] & HCS_PPC)) {
         fprintf(stderr, "usb_recover: EHCI cannot switch port power (HCSPARAMS %08x)\n", (unsigned)r[1]);
         ehci_close(r, pci);
         return -1;
     }
+    stuck = ehci_stuck_locked(r, op);
+    printf("usb_recover: EHCI state USBCMD=%08x USBSTS=%08x stuck=%d\n",
+           (unsigned)r[op + USBCMD], (unsigned)r[op + USBSTS], stuck);
     for (i = 0; i < ehci_ports(r); i++) {
         uint32_t v = r[op + PORTSC + i];
-        if ((v & PORT_CONNECTED) && !(v & PORT_OWNER)) {
-            r[op + PORTSC + i] = v & ~(PORT_CHANGES | PORT_POWER);
+        if (v & PORT_OWNER ? (stuck || 1) : (v & PORT_CONNECTED) != 0) {
+            r[op + PORTSC + i] = v & ~(PORT_CHANGES | PORT_POWER | PORT_OWNER);
             cut |= 1u << i;
         }
     }
-    if (!cut) fprintf(stderr, "usb_recover: EHCI nothing connected to power-cycle\n");
-    else sleep_ms(1000);
+    if (!cut) {
+        fprintf(stderr, "usb_recover: EHCI nothing connected to power-cycle\n");
+        (void)ehci_revive_locked(r, op, 1);
+    } else {
+        sleep_ms(1000);
+        /* Ports unpowered and nothing of ours attached: reset the controller async schedule. */
+        (void)ehci_revive_locked(r, op, 1);
+    }
     for (i = 0; i < ehci_ports(r); i++) {
         volatile uint32_t *port = &r[op + PORTSC + i];
         uint32_t off;

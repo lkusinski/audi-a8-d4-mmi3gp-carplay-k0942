@@ -976,7 +976,7 @@ static int bulk_write(struct bulk *b,const unsigned char *p,size_t n){
 #include "dns_counts.h"
 #include "start_check.h"
 #define NCM_TXQ 32
-struct live_net {struct dns_counts dns;unsigned char *trace_prefix;ip6_addr_t candidate;unsigned candidate_set,probes;u32_t last_probe;struct netif n;struct mmi_ncm_stream stream;struct bulk *b;unsigned rx,tx,tcp6_local,syn_other,ext_local,control_port,syn_in,syn_ack_out,local_rx,ns_in,na_out,mdns6_in;int failed;
+struct live_net {struct dns_counts dns;unsigned char *trace_prefix;ip6_addr_t candidate;unsigned candidate_set,probes;u32_t last_probe;struct netif n;struct mmi_ncm_stream stream;struct bulk *b;unsigned rx,tx,tcp6_local,syn_other,ext_local,control_port,syn_in,syn_ack_out,local_rx,ns_in,na_out,mdns6_in;int failed;unsigned tx_drop_streak;
  pthread_mutex_t tx_lock;pthread_cond_t tx_cond;pthread_t tx_thread;int tx_thread_started,tx_stop;unsigned tx_head,tx_tail,tx_count,tx_dropped;
  unsigned char tx_frames[NCM_TXQ][1600];unsigned short tx_lens[NCM_TXQ];};
 static void *ncm_tx_worker(void *arg);
@@ -1004,7 +1004,13 @@ static void *ncm_tx_worker(void *arg){
   net->stream.sequence++;
   if(!size){puts("ncm_out_failure=negotiated_frame_size");net->failed=1;continue;}
   rc=bulk_write(net->b,wire,size);
-  if(rc<0){net->tx_dropped++;if(net->tx_dropped<=20)printf("ncm_tx_drop=%u bytes=%lu\n",net->tx_dropped,(unsigned long)len);continue;}
+  if(rc<0){
+   net->tx_dropped++;
+   if(net->tx_dropped<=20)printf("ncm_tx_drop=%u bytes=%lu\n",net->tx_dropped,(unsigned long)len);
+   if(++net->tx_drop_streak>=2){puts("ncm_link_stuck=marking_hang");mmi_usb_mark_hang();net->failed=1;}
+   continue;
+  }
+  net->tx_drop_streak=0;
  }
  return NULL;
 }
