@@ -51,7 +51,14 @@ static int control_send(void *v,const unsigned char *p,size_t n){
 static int control_data(void *v,const unsigned char *p,size_t n){
  struct mmi_live_service *s=v;
  if(s->closed)return -1;
- if(!s->control_rx)puts("control_event=first_request_bytes");
+ if(!s->control_rx){
+  size_t i,lim=n<96?n:96;
+  puts("control_event=first_request_bytes");
+  printf("control_first_hex n=%lu hex=",(unsigned long)n);
+  for(i=0;i<lim;i++)printf("%02x",p[i]);
+  if(lim<n)printf("...");
+  putchar('\n');
+ }
  ++s->control_rx;
  if(mmi_receiver_control(s->receiver,p,n,s->now)){puts("control_error=input_rejected");return -1;}
  return 0;

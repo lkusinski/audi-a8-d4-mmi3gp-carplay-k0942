@@ -336,21 +336,19 @@ int cp_usb_write(struct cp_usb *u,const unsigned char *data,size_t length,uint32
         if (!start || !remaining) { fputs("usb_bulk path=mux_out phase=deadline\n",stderr);return -1; }
         rc=u->a.bulk(u->urb,URB_DIR_OUT,u->buffer,(_uint32)chunk);
         if (rc) { fprintf(stderr,"usb_bulk path=mux_out phase=setup rc=%d\n",rc);return -1; }
-        for (int attempt=1; ; ++attempt) {
-            rc=bulk_transfer(&u->bulk_wait,u->a.io,u->a.status,u->a.abort_pipe,u->urb,u->out,remaining,
-                             (_uint32)chunk,0,"mux_out",&actual);
-            if (!rc) break;
+        rc=bulk_transfer(&u->bulk_wait,u->a.io,u->a.status,u->a.abort_pipe,u->urb,u->out,remaining,
+                         (_uint32)chunk,0,"mux_out",&actual);
+        if (rc) {
             if (was_removed()) return -1;
-            /* A timed-out bulk OUT was aborted by bulk_transfer; actual=0.
-             * Retry the same chunk on the re-opened pipe before declaring
-             * the host controller hung (avoids port cycle / Trust prompt). */
-            if (u->bulk_wait.pending || attempt>=3) { mmi_usb_mark_hang(); return -1; }
-            fprintf(stderr,"usb_bulk path=mux_out phase=retry attempt=%d requested=%lu\n",
-                    attempt,(unsigned long)chunk);
-            { struct timespec d={0,20000000L}; nanosleep(&d,NULL); }
-            start=monotonic_ms();
-            remaining=time_left(start,timeout);
-            if (rc) u->a.bulk(u->urb,URB_DIR_OUT,u->buffer,(_uint32)chunk);
+            if (u->bulk_wait.timed_out && !u->bulk_wait.pending) {
+                /* Aborted cleanly with actual=0. Report a retryable timeout
+                 * so the mux sender can pump RX/ACK and resend the frame. */
+                errno=ETIMEDOUT;
+                fprintf(stderr,"usb_bulk path=mux_out phase=timeout_retryable requested=%lu\n",(unsigned long)chunk);
+                return -1;
+            }
+            mmi_usb_mark_hang();
+            return -1;
         }
         offset+=chunk;
         if (!chunk || (offset==length && length%u->out_packet)) return 0;

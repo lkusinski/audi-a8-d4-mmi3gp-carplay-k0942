@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <errno.h>
 #include <pthread.h>
 struct cp_phone {
     mmi_mux_host host;struct cp_usb *usb;unsigned streams,live_events;
@@ -63,9 +64,14 @@ static int send_usb(void *p,const uint8_t *data,size_t length,uint32_t timeout)
         if(lim<length)printf("...");
         putchar('\n');fflush(stdout);dbg_tx_count++;
     }
+    errno=0;
     { uint64_t t0=now(); rc=cp_usb_write(phone->usb,data,length,timeout); uint64_t t1=now();
       if (length==254 || (t1>=t0 && t1-t0>50))
           printf("usb_tx_done t=%lu dt=%lu len=%lu rc=%d\n",(unsigned long)t1,(unsigned long)(t1>=t0?t1-t0:0),(unsigned long)length,rc); }
+    if (rc && errno==ETIMEDOUT) {
+        printf("usb_tx_retryable t=%lu len=%lu\n",(unsigned long)now(),(unsigned long)length);
+        return MMI_MUX_HOST_TIMEOUT;
+    }
     if (rc) fprintf(stderr,"usbmux_bulk_write_failed bytes=%lu result=%d\n",(unsigned long)length,rc);
     return rc;
 }
@@ -164,14 +170,21 @@ static ptrdiff_t receive_stream(void *context,uint8_t *data,size_t length,uint32
 }
 static ptrdiff_t send_stream(void *context,const uint8_t *data,size_t length,uint32_t timeout)
 {
-    struct connection *c=context;struct cp_phone *p=c->phone;uint64_t start=now();size_t n;int rc;
+    struct connection *c=context;struct cp_phone *p=c->phone;uint64_t start=now(),retry_until;size_t n;int rc,retries=0;
     if (!data || !length || !timeout || timeout>300000 || !start) return -1;
+    retry_until=start+(timeout>30000u?timeout:30000u);
     for (;;) {
-        /* Drain any pending phone IN frames before queueing the next OUT
-         * segment. A multi-segment TLS/iAP2 record can otherwise fill the
-         * phone's IN path with ACKs while it stops reading OUT. */
         { int dr=pump(p,now(),2); if (dr<0) return -1; }
         n=0;rc=mmi_mux_host_send(&p->host,c->handle,data,length,&n,now());
+        if (rc==MMI_MUX_HOST_TIMEOUT) {
+            uint64_t t=now();
+            if (!t || t>=retry_until) { fprintf(stderr,"mux_stream_send_timeout retries=%d\n",retries);return -1; }
+            if (retries++<8) printf("mux_send_retry=%d\n",retries);
+            /* Pump RX/ACK between OUT attempts; this is what unblocks a
+             * phone that stopped draining OUT while we did not process IN. */
+            rc=pump(p,t,100); if (rc<0) return -1;
+            continue;
+        }
         if (rc<0) { fprintf(stderr,"mux_stream_send_error=%d\n",rc);return stream_failure(c,rc); }if (n) return (ptrdiff_t)n;
         rc=pump(p,start,timeout);if (rc) return rc;
     }

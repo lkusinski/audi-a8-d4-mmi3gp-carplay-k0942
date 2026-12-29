@@ -9,7 +9,7 @@
 
 struct bulk_wait {
     sem_t done;
-    int initialized, pending, reported;
+    int initialized, pending, reported, timed_out;
 };
 typedef int (*bulk_submit_fn)(struct usbd_urb *,struct usbd_pipe *,
     void (*)(struct usbd_urb *,struct usbd_pipe *,void *),void *,_uint32);
@@ -50,6 +50,7 @@ static int bulk_transfer(struct bulk_wait *wait,bulk_submit_fn submit,bulk_statu
     _uint32 status=0;
     int rc, result;
     *actual=0;
+    wait->timed_out=0;
     if (wait->pending) return -1;
     if (!wait->initialized) {
         if (sem_init(&wait->done,0,0)) {
@@ -78,6 +79,7 @@ static int bulk_transfer(struct bulk_wait *wait,bulk_submit_fn submit,bulk_statu
     do { rc=sem_timedwait(&wait->done,&until); } while (rc && errno==EINTR);
     if (rc) {
         if (rc==-1 && errno==ETIMEDOUT) {
+            wait->timed_out=1;
             if (abort_pipe && pipe) (void)abort_pipe(pipe);
             if (clock_gettime(CLOCK_REALTIME,&until)) {
                 fprintf(stderr,"usb_bulk path=%s phase=timeout_clock errno=%d requested=%lu\n",

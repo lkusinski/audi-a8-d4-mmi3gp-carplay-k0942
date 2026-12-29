@@ -110,9 +110,11 @@ static int write_bytes(mmi_mux_host *h, size_t length)
 {
     if (h->transport_closed || !h->transport.write_all)
         return host_fail(h, MMI_MUX_HOST_IO_ERROR);
-    if (h->transport.write_all(h->transport.context, h->tx_bytes, length,
-                               h->write_timeout_ms) != 0)
-        return host_fail(h, MMI_MUX_HOST_IO_ERROR);
+    { int wrc = h->transport.write_all(h->transport.context, h->tx_bytes, length,
+                                       h->write_timeout_ms);
+      if (wrc == MMI_MUX_HOST_TIMEOUT) return MMI_MUX_HOST_TIMEOUT;
+      if (wrc != 0) return host_fail(h, MMI_MUX_HOST_IO_ERROR);
+    }
     return MMI_MUX_HOST_OK;
 }
 
@@ -453,7 +455,7 @@ int mmi_mux_host_init(mmi_mux_host *h, const mmi_mux_host_transport *transport)
     memset(h, 0, sizeof(*h));
     h->transport = *transport;
     h->state = MMI_MUX_HOST_IDLE;
-    h->write_timeout_ms = 15000u;
+    h->write_timeout_ms = 3000u;
     h->acknowledgement_timeout_ms = 30000u;
     h->close_timeout_ms = 5000u;
     h->next_source_port = 1u;
