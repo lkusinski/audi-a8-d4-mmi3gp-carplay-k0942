@@ -894,17 +894,27 @@ fail:close_bulk(b);return NULL;
 }
 static int bulk_write(struct bulk *b,const unsigned char *p,size_t n){
  _uint32 actual=0;
- int rc;
+ int rc,attempt;
  if(detached(b)||b->tx_wait.pending||!n||n>4096){
   puts("usb_bulk path=ncm_out phase=unavailable");return -1;
  }
  memcpy(b->txbuf,p,n);
- rc=b->setup_bulk(b->tx,URB_DIR_OUT,b->txbuf,(_uint32)n);
- if(rc){printf("usb_bulk path=ncm_out phase=setup rc=%d\n",rc);return -1;}
- rc=bulk_transfer(&b->tx_wait,b->c->a.io,b->c->a.status,b->c->a.abort_pipe,b->tx,b->out,1000,
-                  (_uint32)n,0,"ncm_out",&actual);
- if(rc==1 && !actual)b->tx_timeouts++;
- return rc;
+ for(attempt=1;;++attempt){
+  rc=b->setup_bulk(b->tx,URB_DIR_OUT,b->txbuf,(_uint32)n);
+  if(rc){printf("usb_bulk path=ncm_out phase=setup rc=%d\n",rc);return -1;}
+  b->tx_wait.timed_out=0;
+  rc=bulk_transfer(&b->tx_wait,b->c->a.io,b->c->a.status,b->c->a.abort_pipe,b->tx,b->out,1000,
+                   (_uint32)n,0,"ncm_out",&actual);
+  if(!rc)return 0;
+  if(rc==1 && !actual)b->tx_timeouts++;
+  if(detached(b))return rc;
+  if(!b->tx_wait.timed_out || b->tx_wait.pending || attempt>=10){
+   if(b->tx_wait.timed_out)printf("usb_bulk path=ncm_out phase=timeout_giveup attempts=%d requested=%lu\n",attempt,(unsigned long)n);
+   return rc?rc:-1;
+  }
+  printf("usb_bulk path=ncm_out phase=retry attempt=%d requested=%lu\n",attempt,(unsigned long)n);
+  pause_ms(NULL,20);
+ }
 }
 #include "rx_trace.h"
 #include "ami_inventory.h"
