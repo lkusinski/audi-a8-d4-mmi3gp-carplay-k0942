@@ -26,6 +26,7 @@ struct api {
     int (*open_pipe)(struct usbd_device *,usbd_descriptors_t *,struct usbd_pipe **);
     int (*close_pipe)(struct usbd_pipe *);
     int (*abort_pipe)(struct usbd_pipe *);
+    int (*reset_pipe)(struct usbd_pipe *);
     struct usbd_urb *(*alloc_urb)(struct usbd_urb *);
     struct usbd_urb *(*free_urb)(struct usbd_urb *);
     void *(*alloc)(size_t);
@@ -261,7 +262,7 @@ static int load(struct context *c){
  void *s;c->library=dlopen("/lib/libusbdi.so.2",RTLD_NOW|RTLD_LOCAL);if(!c->library)return -1;
 #define FN(field,name) do{s=dlsym(c->library,name);if(!s||sizeof(c->a.field)!=sizeof(s))return -1;memcpy(&c->a.field,&s,sizeof(s));}while(0)
  FN(connect,"usbd_connect");FN(disconnect,"usbd_disconnect");FN(info,"usbd_hcd_ext_info");FN(topology,"usbd_topology_ext");FN(attach,"usbd_attach");FN(detach,"usbd_detach");FN(device,"usbd_device_descriptor");FN(parse,"usbd_parse_descriptors");
- FN(open_pipe,"usbd_open_pipe");FN(close_pipe,"usbd_close_pipe");FN(abort_pipe,"usbd_abort_pipe");FN(alloc_urb,"usbd_alloc_urb");FN(free_urb,"usbd_free_urb");FN(alloc,"usbd_alloc");FN(free,"usbd_free");FN(setup,"usbd_setup_vendor");FN(io,"usbd_io");FN(status,"usbd_urb_status");
+ FN(open_pipe,"usbd_open_pipe");FN(close_pipe,"usbd_close_pipe");FN(abort_pipe,"usbd_abort_pipe");FN(reset_pipe,"usbd_reset_pipe");FN(alloc_urb,"usbd_alloc_urb");FN(free_urb,"usbd_free_urb");FN(alloc,"usbd_alloc");FN(free,"usbd_free");FN(setup,"usbd_setup_vendor");FN(io,"usbd_io");FN(status,"usbd_urb_status");
 #undef FN
  return 0;
 }
@@ -959,6 +960,10 @@ static int bulk_write(struct bulk *b,const unsigned char *p,size_t n){
   rc=bulk_transfer(&b->tx_wait,b->c->a.io,b->c->a.status,b->c->a.abort_pipe,b->tx,b->out,700,
                    len,0,"ncm_out",&actual);
   if(rc){
+   if(b->tx_wait.timed_out&&!b->tx_wait.pending){
+    int rrc=b->c->a.reset_pipe?b->c->a.reset_pipe(b->out):-1;
+    printf("usb_bulk path=ncm_out phase=reset_pipe rc=%d requested=%lu\n",rrc,(unsigned long)n);
+   }
    if(b->tx_wait.timed_out)printf("usb_bulk path=ncm_out phase=timeout_drop requested=%lu\n",(unsigned long)n);
    if(rc==1&&!actual)b->tx_timeouts++;
    return rc;

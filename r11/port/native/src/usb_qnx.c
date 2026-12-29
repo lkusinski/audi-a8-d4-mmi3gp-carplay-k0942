@@ -31,6 +31,7 @@ struct api {
     int (*open_pipe)(struct usbd_device *,usbd_descriptors_t *,struct usbd_pipe **);
     int (*close_pipe)(struct usbd_pipe *);
     int (*abort_pipe)(struct usbd_pipe *);
+    int (*reset_pipe)(struct usbd_pipe *);
     struct usbd_urb *(*alloc_urb)(struct usbd_urb *);
     struct usbd_urb *(*free_urb)(struct usbd_urb *);
     void *(*alloc)(size_t);
@@ -76,6 +77,7 @@ static struct cp_usb *load_backend(char *error,size_t capacity)
     LOAD(open_pipe,int (*)(struct usbd_device *,usbd_descriptors_t *,struct usbd_pipe **),"usbd_open_pipe");
     LOAD(close_pipe,int (*)(struct usbd_pipe *),"usbd_close_pipe");
     LOAD(abort_pipe,int (*)(struct usbd_pipe *),"usbd_abort_pipe");
+    LOAD(reset_pipe,int (*)(struct usbd_pipe *),"usbd_reset_pipe");
     LOAD(alloc_urb,struct usbd_urb *(*)(struct usbd_urb *),"usbd_alloc_urb");
     LOAD(free_urb,struct usbd_urb *(*)(struct usbd_urb *),"usbd_free_urb");
     LOAD(alloc,void *(*)(size_t),"usbd_alloc");LOAD(free,void (*)(void *),"usbd_free");
@@ -341,8 +343,12 @@ int cp_usb_write(struct cp_usb *u,const unsigned char *data,size_t length,uint32
         if (rc) {
             if (was_removed()) return -1;
             if (u->bulk_wait.timed_out && !u->bulk_wait.pending) {
-                /* Aborted cleanly with actual=0. Report a retryable timeout
-                 * so the mux sender can pump RX/ACK and resend the frame. */
+                /* Aborted cleanly. A phone that answers no handshake (XactErr)
+                 * needs the endpoint halt cleared and toggles reset (bmw-cic-mmi
+                 * ST_NO_HANDSHAKE / out_recover_halt), otherwise every resend
+                 * hangs too. */
+                int rrc=u->a.reset_pipe?u->a.reset_pipe(u->out):-1;
+                fprintf(stderr,"usb_bulk path=mux_out phase=reset_pipe rc=%d requested=%lu\n",rrc,(unsigned long)chunk);
                 errno=ETIMEDOUT;
                 fprintf(stderr,"usb_bulk path=mux_out phase=timeout_retryable requested=%lu\n",(unsigned long)chunk);
                 return -1;
