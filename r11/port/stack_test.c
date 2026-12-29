@@ -939,18 +939,26 @@ fail:close_bulk(b);return NULL;
 }
 static int bulk_write(struct bulk *b,const unsigned char *p,size_t n){
  _uint32 actual=0;
- int rc,attempt;
+ int rc,attempt,pass;
  if(detached(b)||b->tx_wait.pending||!n||n>4096){
   puts("usb_bulk path=ncm_out phase=unavailable");return -1;
  }
  memcpy(b->txbuf,p,n);
+ if(n>256)printf("usb_bulk path=ncm_out phase=send bytes=%lu packet=%u\n",(unsigned long)n,(unsigned)b->wanted.network.out_packet);
  for(attempt=1;;++attempt){
-  rc=b->setup_bulk(b->tx,URB_DIR_OUT,b->txbuf,(_uint32)n);
-  if(rc){printf("usb_bulk path=ncm_out phase=setup rc=%d\n",rc);return -1;}
-  b->tx_wait.timed_out=0;
-  rc=bulk_transfer(&b->tx_wait,b->c->a.io,b->c->a.status,b->c->a.abort_pipe,b->tx,b->out,1000,
-                   (_uint32)n,0,"ncm_out",&actual);
-  if(!rc)return 0;
+  int ok=1;
+  for(pass=0;pass<2;pass++){
+   _uint32 len;
+   if(pass&&(n%512u!=0))break;
+   len=pass?0u:(_uint32)n;
+   rc=b->setup_bulk(b->tx,URB_DIR_OUT,b->txbuf,len);
+   if(rc){printf("usb_bulk path=ncm_out phase=setup rc=%d\n",rc);return -1;}
+   b->tx_wait.timed_out=0;
+   rc=bulk_transfer(&b->tx_wait,b->c->a.io,b->c->a.status,b->c->a.abort_pipe,b->tx,b->out,1000,
+                    len,0,"ncm_out",&actual);
+   if(rc){ok=0;break;}
+  }
+  if(ok)return 0;
   if(rc==1 && !actual)b->tx_timeouts++;
   if(detached(b))return rc;
   if(!b->tx_wait.timed_out || b->tx_wait.pending || attempt>=10){
