@@ -523,6 +523,8 @@ struct bulk {
  pthread_mutex_t lock;int ready,removed,pending,completed,closing,error;unsigned received,rx_status,tx_timeouts;
  struct bulk_wait tx_wait;
  struct bulk_wait rx_wait;
+ usbd_descriptors_t *out_desc;
+ unsigned rx_pkts;
  struct ncm_parameters ntb;
  int rx_reported;
  int (*setup_bulk)(struct usbd_urb *,_uint32,void *,_uint32);
@@ -571,6 +573,7 @@ static void *ncm_rx_worker(void *arg){
    pthread_mutex_lock(&b->rx_lock);
    if(b->rx_count+2+n<=sizeof b->rxring){ring_push_locked(b,hdr,2);ring_push_locked(b,b->rxbuf,(size_t)n);
     if(!b->rx_reported){printf("usb_bulk path=ncm_in phase=completion rc=0 status=0x%08x requested=%lu actual=%lu result=0\n",(unsigned)status,(unsigned long)b->ntb.rx_max,(unsigned long)n);b->rx_reported=1;}
+    if(++b->rx_pkts<=200)printf("ncm_rx_pkt=%u bytes=%lu\n",b->rx_pkts,(unsigned long)n);
    } else b->rx_err=1;
    pthread_mutex_unlock(&b->rx_lock);
    if(b->rx_err)break;
@@ -881,6 +884,7 @@ static int open_bulk_pipes(struct bulk *b){
    }
    if(ins!=1||outs!=1||!rx||!tx||rx->endpoint.bEndpointAddress!=b->wanted.network.in_endpoint||tx->endpoint.bEndpointAddress!=b->wanted.network.out_endpoint||
       ((unsigned)rx->endpoint.wMaxPacketSize&2047U)!=b->wanted.network.in_packet||((unsigned)tx->endpoint.wMaxPacketSize&2047U)!=b->wanted.network.out_packet)return -1;
+   b->out_desc=tx;
    if(c->a.open_pipe(b->device,rx,&b->in)||c->a.open_pipe(b->device,tx,&b->out))return -1;
    return 0;
   }
@@ -937,6 +941,14 @@ static struct bulk *open_bulk(struct context *c,struct mmi_phone_snapshot *p,uns
  puts("NCM_BULK_OPEN host_mac_from_descriptor=1 no_force_claim=1");return b;
 fail:close_bulk(b);return NULL;
 }
+static int reopen_ncm_out(struct bulk *b){
+ struct api *a=&b->c->a;int rc;
+ if(b->out){rc=a->close_pipe(b->out);if(rc)printf("ncm_reopen_out close_rc=%d\n",rc);b->out=NULL;}
+ if(!b->out_desc){puts("ncm_reopen_out=no_desc");return -1;}
+ rc=a->open_pipe(b->device,b->out_desc,&b->out);
+ if(rc||!b->out){printf("ncm_reopen_out=fail rc=%d\n",rc);b->out=NULL;return -1;}
+ puts("ncm_reopen_out=ok");return 0;
+}
 static int bulk_write(struct bulk *b,const unsigned char *p,size_t n){
  _uint32 actual=0;
  int rc,attempt,pass;
@@ -966,6 +978,7 @@ static int bulk_write(struct bulk *b,const unsigned char *p,size_t n){
    return rc?rc:-1;
   }
   printf("usb_bulk path=ncm_out phase=retry attempt=%d requested=%lu\n",attempt,(unsigned long)n);
+  reopen_ncm_out(b);
   pause_ms(NULL,20);
  }
 }
