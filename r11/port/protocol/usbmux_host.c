@@ -453,7 +453,7 @@ int mmi_mux_host_init(mmi_mux_host *h, const mmi_mux_host_transport *transport)
     memset(h, 0, sizeof(*h));
     h->transport = *transport;
     h->state = MMI_MUX_HOST_IDLE;
-    h->write_timeout_ms = 2000u;
+    h->write_timeout_ms = 5000u;
     h->acknowledgement_timeout_ms = 15000u;
     h->close_timeout_ms = 5000u;
     h->next_source_port = 1u;
