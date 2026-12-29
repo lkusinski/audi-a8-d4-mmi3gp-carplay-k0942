@@ -941,70 +941,83 @@ static struct bulk *open_bulk(struct context *c,struct mmi_phone_snapshot *p,uns
  puts("NCM_BULK_OPEN host_mac_from_descriptor=1 no_force_claim=1");return b;
 fail:close_bulk(b);return NULL;
 }
-static int reopen_ncm_out(struct bulk *b){
- struct api *a=&b->c->a;int rc;
- if(b->out){rc=a->close_pipe(b->out);if(rc)printf("ncm_reopen_out close_rc=%d\n",rc);b->out=NULL;}
- if(!b->out_desc){puts("ncm_reopen_out=no_desc");return -1;}
- rc=a->open_pipe(b->device,b->out_desc,&b->out);
- if(rc||!b->out){printf("ncm_reopen_out=fail rc=%d\n",rc);b->out=NULL;return -1;}
- puts("ncm_reopen_out=ok");return 0;
-}
 static int bulk_write(struct bulk *b,const unsigned char *p,size_t n){
  _uint32 actual=0;
- int rc,attempt,pass;
+ int rc,pass;
  if(detached(b)||b->tx_wait.pending||!n||n>4096){
   puts("usb_bulk path=ncm_out phase=unavailable");return -1;
  }
  memcpy(b->txbuf,p,n);
  if(n>256)printf("usb_bulk path=ncm_out phase=send bytes=%lu packet=%u\n",(unsigned long)n,(unsigned)b->wanted.network.out_packet);
- for(attempt=1;;++attempt){
-  int ok=1;
-  for(pass=0;pass<2;pass++){
-   _uint32 len;
-   if(pass&&(n%512u!=0))break;
-   len=pass?0u:(_uint32)n;
-   rc=b->setup_bulk(b->tx,URB_DIR_OUT,b->txbuf,len);
-   if(rc){printf("usb_bulk path=ncm_out phase=setup rc=%d\n",rc);return -1;}
-   b->tx_wait.timed_out=0;
-   rc=bulk_transfer(&b->tx_wait,b->c->a.io,b->c->a.status,b->c->a.abort_pipe,b->tx,b->out,1000,
-                    len,0,"ncm_out",&actual);
-   if(rc){ok=0;break;}
+ for(pass=0;pass<2;pass++){
+  _uint32 len;
+  if(pass&&(n%512u!=0))break;
+  len=pass?0u:(_uint32)n;
+  rc=b->setup_bulk(b->tx,URB_DIR_OUT,b->txbuf,len);
+  if(rc){printf("usb_bulk path=ncm_out phase=setup rc=%d\n",rc);return -1;}
+  b->tx_wait.timed_out=0;
+  rc=bulk_transfer(&b->tx_wait,b->c->a.io,b->c->a.status,b->c->a.abort_pipe,b->tx,b->out,700,
+                   len,0,"ncm_out",&actual);
+  if(rc){
+   if(b->tx_wait.timed_out)printf("usb_bulk path=ncm_out phase=timeout_drop requested=%lu\n",(unsigned long)n);
+   if(rc==1&&!actual)b->tx_timeouts++;
+   return rc;
   }
-  if(ok)return 0;
-  if(rc==1 && !actual)b->tx_timeouts++;
-  if(detached(b))return rc;
-  if(!b->tx_wait.timed_out || b->tx_wait.pending || attempt>=10){
-   if(b->tx_wait.timed_out)printf("usb_bulk path=ncm_out phase=timeout_giveup attempts=%d requested=%lu\n",attempt,(unsigned long)n);
-   return rc?rc:-1;
-  }
-  printf("usb_bulk path=ncm_out phase=retry attempt=%d requested=%lu\n",attempt,(unsigned long)n);
-  reopen_ncm_out(b);
-  pause_ms(NULL,20);
  }
+ return 0;
 }
 #include "rx_trace.h"
 #include "ami_inventory.h"
 #include "dns_counts.h"
 #include "start_check.h"
-struct live_net {struct dns_counts dns;unsigned char *trace_prefix;ip6_addr_t candidate;unsigned candidate_set,probes;u32_t last_probe;struct netif n;struct mmi_ncm_stream stream;struct bulk *b;unsigned rx,tx,tcp6_local,syn_other,ext_local,control_port,syn_in,syn_ack_out,local_rx,ns_in,na_out,mdns6_in;int failed;};
+#define NCM_TXQ 32
+struct live_net {struct dns_counts dns;unsigned char *trace_prefix;ip6_addr_t candidate;unsigned candidate_set,probes;u32_t last_probe;struct netif n;struct mmi_ncm_stream stream;struct bulk *b;unsigned rx,tx,tcp6_local,syn_other,ext_local,control_port,syn_in,syn_ack_out,local_rx,ns_in,na_out,mdns6_in;int failed;
+ pthread_mutex_t tx_lock;pthread_cond_t tx_cond;pthread_t tx_thread;int tx_thread_started,tx_stop;unsigned tx_head,tx_tail,tx_count,tx_dropped;
+ unsigned char tx_frames[NCM_TXQ][1600];unsigned short tx_lens[NCM_TXQ];};
+static void *ncm_tx_worker(void *arg);
+static int live_net_tx_start(struct live_net *net){
+ pthread_mutex_init(&net->tx_lock,NULL);pthread_cond_init(&net->tx_cond,NULL);
+ if(pthread_create(&net->tx_thread,NULL,ncm_tx_worker,net))return -1;
+ net->tx_thread_started=1;return 0;
+}
+static void live_net_tx_stop(struct live_net *net){
+ if(!net)return;
+ pthread_mutex_lock(&net->tx_lock);net->tx_stop=1;pthread_cond_broadcast(&net->tx_cond);pthread_mutex_unlock(&net->tx_lock);
+ if(net->tx_thread_started){pthread_join(net->tx_thread,NULL);net->tx_thread_started=0;}
+}
+static void *ncm_tx_worker(void *arg){
+ struct live_net *net=arg;unsigned char frame[1600],wire[4096];
+ for(;;){
+  unsigned len;size_t size;int rc;const struct ncm_parameters *ntb=&net->b->ntb;
+  pthread_mutex_lock(&net->tx_lock);
+  while(!net->tx_count&&!net->tx_stop)pthread_cond_wait(&net->tx_cond,&net->tx_lock);
+  if(net->tx_stop&&!net->tx_count){pthread_mutex_unlock(&net->tx_lock);break;}
+  len=net->tx_lens[net->tx_head];memcpy(frame,net->tx_frames[net->tx_head],len);
+  net->tx_head=(net->tx_head+1)%NCM_TXQ;net->tx_count--;pthread_mutex_unlock(&net->tx_lock);
+  size=mmi_ntb16_encode_aligned(wire,ntb->tx_max<sizeof wire?ntb->tx_max:sizeof wire,
+       frame,len,net->stream.sequence,net->stream.packet,ntb->alignment,ntb->divisor,ntb->remainder);
+  if(!size){puts("ncm_out_failure=negotiated_frame_size");net->failed=1;continue;}
+  rc=bulk_write(net->b,wire,size);
+  if(rc<0){net->tx_dropped++;if(net->tx_dropped<=20)printf("ncm_tx_drop=%u bytes=%lu\n",net->tx_dropped,(unsigned long)len);continue;}
+  net->stream.sequence++;
+ }
+ return NULL;
+}
 u32_t sys_now(void){return (u32_t)now(NULL);}
 static err_t ncm_ethernet_output(struct netif *n,struct pbuf *p){
- struct live_net *net=n->state;unsigned char frame[1600],wire[4096];size_t size;int rc;
- const struct ncm_parameters *ntb=&net->b->ntb;
+ struct live_net *net=n->state;unsigned char frame[1600];
  if(p->tot_len>sizeof frame)return ERR_BUF;pbuf_copy_partial(p,frame,p->tot_len,0);
- size=mmi_ntb16_encode_aligned(wire,ntb->tx_max<sizeof wire?ntb->tx_max:sizeof wire,
-         frame,p->tot_len,net->stream.sequence,net->stream.packet,ntb->alignment,ntb->divisor,ntb->remainder);
- if(!size){puts("ncm_out_failure=negotiated_frame_size");net->failed=1;return ERR_BUF;}
- rc=bulk_write(net->b,wire,size);
- if(rc<0)net->failed=1;
- if(rc)return ERR_IF;
+ pthread_mutex_lock(&net->tx_lock);
+ if(net->tx_count>=NCM_TXQ){pthread_mutex_unlock(&net->tx_lock);return ERR_MEM;}
+ { unsigned idx=net->tx_tail;memcpy(net->tx_frames[idx],frame,p->tot_len);net->tx_lens[idx]=(unsigned short)p->tot_len;
+   net->tx_tail=(idx+1)%NCM_TXQ;net->tx_count++;pthread_cond_signal(&net->tx_cond); }
+ pthread_mutex_unlock(&net->tx_lock);
  /* Only aggregate traffic addressed to our local endpoint. */
  if(net->control_port && p->tot_len>=78 && frame[12]==0x86 && frame[13]==0xdd &&
     frame[20]==58 && frame[54]==136 && !memcmp(frame+62,netif_ip6_addr(n,0)->addr,16))++net->na_out;
  /* Count only initial TCP handshakes on this listener. No packet logging. */
  if(net->control_port && p->tot_len>=74 && frame[12]==0x86 && frame[13]==0xdd &&
     frame[20]==6 && ((unsigned)frame[54]*256u+frame[55])==net->control_port && (frame[67]&18)==18)++net->syn_ack_out;
- net->stream.sequence++;
  if(!net->tx&&p->tot_len>=14)printf("ncm_first_frame direction=tx bytes=%u ethertype=%02x%02x\n",(unsigned)p->tot_len,frame[12],frame[13]);
  net->tx++;return ERR_OK;
 }
@@ -1081,7 +1094,7 @@ static int network_smoke(struct context *c,struct mmi_phone_snapshot *p){
  b=open_bulk(c,p,mac);if(!b)return 30;
  net=calloc(1,sizeof *net);if(!net){close_bulk(b);return 31;}net->b=b;
  lwip_init();if(mmi_ncm_stream_init_duplex(&net->stream,p->network.in_packet,p->network.out_packet,ethernet_received,net)||!netif_add_noaddr(&net->n,net,ethernet_init,ethernet_input)){close_bulk(b);return 31;}
- net->n.hwaddr_len=6;memcpy(net->n.hwaddr,mac,6);netif_set_default(&net->n);netif_create_ip6_linklocal_address(&net->n,1);netif_set_link_up(&net->n);netif_set_up(&net->n);
+ net->n.hwaddr_len=6;memcpy(net->n.hwaddr,mac,6);netif_set_default(&net->n);netif_create_ip6_linklocal_address(&net->n,1);live_net_tx_start(net);netif_set_link_up(&net->n);netif_set_up(&net->n);
  printf("NCM_IPV6_START address=%s authentication=not_started media=not_started\n",ip6addr_ntoa(netif_ip6_addr(&net->n,0)));
  start=now(c);if(!start){close_bulk(b);return 33;}while((t=now(c))>=start&&t-start<20000){
   if(poll_bulk(b,net)||net->failed){result=32;break;}sys_check_timeouts();pause_ms(c,5);
@@ -1090,7 +1103,7 @@ static int network_smoke(struct context *c,struct mmi_phone_snapshot *p){
  for(i=0;i<LWIP_ND6_NUM_NEIGHBORS;i++)if(neighbor_cache[i].netif==&net->n&&neighbor_cache[i].state>=ND6_REACHABLE&&neighbor_cache[i].state<=ND6_PROBE)neighbor=1;
  if(!result&&(!net->rx||!net->tx||!neighbor||!ip6_addr_isvalid(netif_ip6_addr_state(&net->n,0))))result=34;
  printf("NCM_IPV6_RESULT exit=%d received_ethernet=%u transmitted_ethernet=%u ipv6_neighbor=%d out_not_ready_timeouts=%u real_carplay=0\n",result,net->rx,net->tx,neighbor,b->tx_timeouts);
- netif_set_down(&net->n);netif_set_link_down(&net->n);netif_remove(&net->n);close_bulk(b);return result;
+ netif_set_down(&net->n);netif_set_link_down(&net->n);netif_remove(&net->n);live_net_tx_stop(net);close_bulk(b);free(net);return result;
 }
 #endif
 
@@ -1618,7 +1631,7 @@ int main(int argc,char **argv){
  if(mmi_ncm_stream_init_duplex(&net->stream,flow.phone.network.in_packet,flow.phone.network.out_packet,ethernet_received,net)||!netif_add_noaddr(&net->n,net,ethernet_init,ethernet_input)){rc=31;goto done;}
  if(poll_bulk(bulk,net)){stage=begin_stage("ncm_receive_start");rc=32;goto done;}
  puts("ncm_receive_queued=1");
- net->n.hwaddr_len=6;memcpy(net->n.hwaddr,mac,6);netif_set_default(&net->n);netif_create_ip6_linklocal_address(&net->n,1);netif_set_link_up(&net->n);netif_set_up(&net->n);
+ net->n.hwaddr_len=6;memcpy(net->n.hwaddr,mac,6);netif_set_default(&net->n);netif_create_ip6_linklocal_address(&net->n,1);live_net_tx_start(net);netif_set_link_up(&net->n);netif_set_up(&net->n);
  stage=begin_stage("ipv6_neighbor");start=now(NULL);rc=34;
  while(!live_stop&&start&&(t=now(NULL))>=start&&t-start<20000){
   if(carkit && !link_rc && mmi_carkit_live_step(carkit)){
@@ -1750,6 +1763,7 @@ done:
  if(stream.close)stream.close(stream.context);
  if(phone&&cp_phone_close(phone)){rc=55;if(!first_rc){first_rc=55;first_stage="usbmux_cleanup";}}
  if(net&&net->n.state==net){netif_set_down(&net->n);netif_set_link_down(&net->n);netif_remove(&net->n);}
+ if(net)live_net_tx_stop(net);
  if(bulk)removed=detached(bulk);close_bulk(bulk);
  if(automatic&&selected&&selected!=original){
   if(removed)puts("usb_restore=phone_disconnected");
