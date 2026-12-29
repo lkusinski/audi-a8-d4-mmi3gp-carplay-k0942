@@ -522,9 +522,13 @@ struct bulk {
  usbd_device_ident_t filter;usbd_funcs_t funcs;usbd_device_instance_t instance;
  pthread_mutex_t lock;int ready,removed,pending,completed,closing,error;unsigned received,rx_status,tx_timeouts;
  struct bulk_wait tx_wait;
+ struct bulk_wait rx_wait;
  struct ncm_parameters ntb;
  int rx_reported;
  int (*setup_bulk)(struct usbd_urb *,_uint32,void *,_uint32);
+ unsigned char rxring[65536];size_t rx_head,rx_tail,rx_count;
+ pthread_mutex_t rx_lock;int rx_lock_init;volatile int rx_stop,rx_err;
+ int rx_thread_started;pthread_t rx_thread;
 };
 static struct bulk *active_bulk;
 static int same_instance(struct bulk *b,usbd_device_instance_t *i){return i->path==b->wanted.bus&&i->devno==b->wanted.address&&i->generation==b->wanted.generation;}
@@ -537,9 +541,42 @@ static void bulk_inserted(struct usbd_connection *c,usbd_device_instance_t *i){
 static void bulk_removed(struct usbd_connection *c,usbd_device_instance_t *i){
  struct bulk *b=active_bulk;(void)c;if(!b)return;pthread_mutex_lock(&b->lock);if(same_instance(b,i))b->removed=1;pthread_mutex_unlock(&b->lock);
 }
-static void bulk_received(struct usbd_urb *urb,struct usbd_pipe *pipe,void *v){
- struct bulk *b=v;_uint32 status=0,n=0;int result;(void)pipe;result=b->c->a.status(urb,&status,&n);
- pthread_mutex_lock(&b->lock);b->received=(unsigned)n;b->rx_status=(unsigned)status;b->error=result;b->completed=1;pthread_mutex_unlock(&b->lock);
+static void ring_push_locked(struct bulk *b,const unsigned char *p,size_t n){
+ size_t i;for(i=0;i<n;i++){b->rxring[b->rx_tail]=p[i];b->rx_tail=(b->rx_tail+1)%sizeof b->rxring;}b->rx_count+=n;
+}
+static void *ncm_rx_worker(void *arg){
+ struct bulk *b=arg;struct bulk_wait *w=&b->rx_wait;
+ while(!b->rx_stop){
+  int rc;_uint32 status=0,n=0;
+  if(!w->pending){
+   while(!sem_trywait(&w->done)){}
+   if(b->setup_bulk(b->rx,URB_DIR_IN|URB_SHORT_XFER_OK,b->rxbuf,b->ntb.rx_max)){b->rx_err=1;break;}
+   w->pending=1;
+   if(b->c->a.io(b->rx,b->in,bulk_notification,w,USBD_TIME_INFINITY)){w->pending=0;b->rx_err=1;break;}
+  }
+  { struct timespec until;clock_gettime(CLOCK_REALTIME,&until);
+    until.tv_nsec+=100000000L;if(until.tv_nsec>=1000000000L){++until.tv_sec;until.tv_nsec-=1000000000L;}
+    rc=sem_timedwait(&w->done,&until);
+  }
+  if(rc==-1&&(errno==ETIMEDOUT||errno==EINTR))continue;
+  if(rc==-1){b->rx_err=1;break;}
+  w->pending=0;
+  rc=b->c->a.status(b->rx,&status,&n);
+  { int res=bulk_completion_result(rc,status,n,b->ntb.rx_max,1);
+    if(res==1)continue;
+    if(res<0){printf("usb_bulk path=ncm_in phase=bg_completion rc=%d status=0x%08x bytes=%lu\n",rc,(unsigned)status,(unsigned long)n);b->rx_err=1;break;}
+  }
+  if(n){
+   unsigned char hdr[2]={(unsigned char)(n&0xff),(unsigned char)((n>>8)&0xff)};
+   pthread_mutex_lock(&b->rx_lock);
+   if(b->rx_count+2+n<=sizeof b->rxring){ring_push_locked(b,hdr,2);ring_push_locked(b,b->rxbuf,(size_t)n);
+    if(!b->rx_reported){printf("usb_bulk path=ncm_in phase=completion rc=0 status=0x%08x requested=%lu actual=%lu result=0\n",(unsigned)status,(unsigned long)b->ntb.rx_max,(unsigned long)n);b->rx_reported=1;}
+   } else b->rx_err=1;
+   pthread_mutex_unlock(&b->rx_lock);
+   if(b->rx_err)break;
+  }
+ }
+ return NULL;
 }
 static int detached(struct bulk *b){int gone;pthread_mutex_lock(&b->lock);gone=b->removed||b->closing;pthread_mutex_unlock(&b->lock);return gone;}
 /* Control attachment is independent of the data-interface callbacks. */
@@ -739,22 +776,24 @@ static int notice_wait(struct bulk *b){
 static void close_bulk(struct bulk *b){
  int rc=0;if(!b)return;pthread_mutex_lock(&b->lock);b->closing=1;pthread_mutex_unlock(&b->lock);
  if(b->notice.connection)rc|=notice_close(b);
+ if(b->rx_thread_started){b->rx_stop=1;pthread_join(b->rx_thread,NULL);b->rx_thread_started=0;}
  if(b->in)rc|=b->c->a.abort_pipe(b->in);
  if(b->out)rc|=b->c->a.abort_pipe(b->out);
  {
-  unsigned i;int busy;
+  unsigned i;
   for(i=0;i<=160;i++){
-   pthread_mutex_lock(&b->lock);busy=b->pending&&!b->completed;pthread_mutex_unlock(&b->lock);
-   if(b->tx_wait.pending&&!sem_trywait(&b->tx_wait.done))b->tx_wait.pending=0;
-   if(!busy&&!b->tx_wait.pending)break;
+   if(b->rx_wait.initialized&&b->rx_wait.pending&&!sem_trywait(&b->rx_wait.done))b->rx_wait.pending=0;
+   if(b->tx_wait.initialized&&b->tx_wait.pending&&!sem_trywait(&b->tx_wait.done))b->tx_wait.pending=0;
+   if(!(b->rx_wait.initialized&&b->rx_wait.pending)&&!(b->tx_wait.initialized&&b->tx_wait.pending))break;
    pause_ms(NULL,5);
   }
-  if(busy||b->tx_wait.pending){puts("ncm_cleanup=retained_pending_until_process_exit");return;}
+  if((b->rx_wait.initialized&&b->rx_wait.pending)||(b->tx_wait.initialized&&b->tx_wait.pending)){puts("ncm_cleanup=retained_pending_until_process_exit");return;}
  }
  if(b->in)rc|=b->c->a.close_pipe(b->in);
  if(b->out)rc|=b->c->a.close_pipe(b->out);
  if(b->device)rc|=b->c->a.detach(b->device);if(b->connection)rc|=b->c->a.disconnect(b->connection);
- if(!rc)bulk_wait_release(&b->tx_wait);
+ if(!rc){bulk_wait_release(&b->rx_wait);bulk_wait_release(&b->tx_wait);}
+ if(b->rx_lock_init){pthread_mutex_destroy(&b->rx_lock);b->rx_lock_init=0;}
  /* Async callback storage remains live until this worker process exits. */
  printf("ncm_owned_pipes_closed result=%d callback_storage=retained_until_process_exit\n",rc);
 }
@@ -889,6 +928,12 @@ static struct bulk *open_bulk(struct context *c,struct mmi_phone_snapshot *p,uns
  if(host_mac(b,mac)){puts("ncm_open_failure=mac_descriptor");goto fail;}
  b->rx=c->a.alloc_urb(NULL);b->tx=c->a.alloc_urb(NULL);b->rxbuf=c->a.alloc(b->ntb.rx_max);b->txbuf=c->a.alloc(4096);
  if(!b->rx||!b->tx||!b->rxbuf||!b->txbuf)goto fail;
+ if(pthread_mutex_init(&b->rx_lock,NULL))goto fail;
+ b->rx_lock_init=1;
+ if(sem_init(&b->rx_wait.done,0,0))goto fail;
+ b->rx_wait.initialized=1;
+ if(pthread_create(&b->rx_thread,NULL,ncm_rx_worker,b))goto fail;
+ b->rx_thread_started=1;
  puts("NCM_BULK_OPEN host_mac_from_descriptor=1 no_force_claim=1");return b;
 fail:close_bulk(b);return NULL;
 }
@@ -984,28 +1029,29 @@ static int ethernet_received(void *v,const unsigned char *p,size_t n){
  net->rx++;return 0;
 }
 static int poll_bulk(struct bulk *b,struct live_net *net){
- unsigned count,status;int done,error,queue=0,rc;
+ unsigned char data[4096];
  if(detached(b)){puts("usb_bulk path=ncm_in phase=removed");return -1;}
- pthread_mutex_lock(&b->lock);done=b->completed;count=b->received;status=b->rx_status;error=b->error;if(done){b->completed=0;b->pending=0;}
- if(!done&&!b->pending){b->pending=1;queue=1;}pthread_mutex_unlock(&b->lock);
- if(done){
-  rc=bulk_completion_result(error,status,count,b->ntb.rx_max,1);
-  if(rc<0 || !b->rx_reported){
-   printf("usb_bulk path=ncm_in phase=completion rc=%d status=0x%08x requested=%lu actual=%u result=%d\n",error,status,(unsigned long)b->ntb.rx_max,count,rc);
-   b->rx_reported=1;
+ if(b->rx_err){puts("usb_bulk path=ncm_in phase=removed");return -1;}
+ for(;;){
+  size_t len=0,take=0,i;
+  pthread_mutex_lock(&b->rx_lock);
+  if(b->rx_count>=2){
+   len=(size_t)b->rxring[b->rx_head]|((size_t)b->rxring[(b->rx_head+1)%sizeof b->rxring]<<8);
+   if(len<=sizeof data&&b->rx_count>=2+len){
+    b->rx_head=(b->rx_head+2)%sizeof b->rxring;b->rx_count-=2;
+    for(i=0;i<len;i++){data[i]=b->rxring[b->rx_head];b->rx_head=(b->rx_head+1)%sizeof b->rxring;}
+    b->rx_count-=len;take=len;
+   } else if(len>sizeof data){
+    b->rx_head=(b->rx_head+2)%sizeof b->rxring;b->rx_count-=2;
+    for(i=0;i<len&&b->rx_count;i++){b->rx_head=(b->rx_head+1)%sizeof b->rxring;--b->rx_count;}
+    b->rx_err=1;
+   }
   }
-  if(rc<0)return -1;
-  if(count&&trace_feed(&net->stream,net->trace_prefix,b->rxbuf,count)){
-   printf("usb_bulk path=ncm_in phase=frame_parse actual=%u\n",count);return -1;
+  pthread_mutex_unlock(&b->rx_lock);
+  if(!take){if(b->rx_err)return -1;break;}
+  if(trace_feed(&net->stream,net->trace_prefix,data,take)){
+   printf("usb_bulk path=ncm_in phase=frame_parse actual=%lu\n",(unsigned long)take);return -1;
   }
-  /* The callback has released the IN buffer. Submit again before sleeping. */
-  pthread_mutex_lock(&b->lock);b->pending=1;queue=1;pthread_mutex_unlock(&b->lock);
- }
- if(queue){
-  rc=b->setup_bulk(b->rx,URB_DIR_IN|URB_SHORT_XFER_OK,b->rxbuf,b->ntb.rx_max);
-  if(rc){pthread_mutex_lock(&b->lock);b->pending=0;pthread_mutex_unlock(&b->lock);printf("usb_bulk path=ncm_in phase=setup rc=%d\n",rc);return -1;}
-  rc=b->c->a.io(b->rx,b->in,bulk_received,b,1000);
-  if(rc){pthread_mutex_lock(&b->lock);b->pending=0;pthread_mutex_unlock(&b->lock);printf("usb_bulk path=ncm_in phase=submit rc=%d\n",rc);return -1;}
  }
  return 0;
 }
