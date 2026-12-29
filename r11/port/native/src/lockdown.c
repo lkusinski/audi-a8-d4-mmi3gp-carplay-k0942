@@ -202,7 +202,7 @@ done:
     mmi_ld_close(&channel);memset(response,0,sizeof *response);free(response);return rc;
 }
 int cp_phone_pair_check(struct cp_phone *phone,const struct cp_plist *pair,int enroll)
-{ return cp_phone_pair_check_wait(phone,pair,enroll,5000u); }
+{ return cp_phone_pair_check_wait(phone,pair,enroll,20000u); }
 struct cp_carkit { mmi_ld_channel lockdown;mmi_ld_stream service; };
 static ptrdiff_t service_read(void *p,uint8_t *b,size_t n,uint32_t timeout) { struct cp_carkit *c=p;return c->service.read(c->service.context,b,n,timeout); }
 static ptrdiff_t service_write(void *p,const uint8_t *b,size_t n,uint32_t timeout) { struct cp_carkit *c=p;return c->service.write(c->service.context,b,n,timeout); }
@@ -220,23 +220,23 @@ int cp_carkit_open(struct cp_phone *phone,const struct cp_plist *pair,const char
     id=cp_plist_find(pair,0,"RootCertificate");cert=cp_plist_bytes(pair,id,&cn);if (!cert || !cn || cn>16384 || pair->nodes[id].kind!=CP_P_DATA) return -1;
     c=calloc(1,sizeof(*c));if (c) c->lockdown.closed=1;
     req=malloc(sizeof(*req));response=malloc(sizeof(*response));if (!c || !req || !response) goto done;
-    if (cp_phone_connect(phone,62078,5000,&stream)) goto done;
+    if (cp_phone_connect(phone,62078,15000,&stream)) goto done;
     if (mmi_ld_init(&c->lockdown,&stream,131072)) { stream.close(stream.context);goto done; }
     puts("lockdown_step=start_session");
-    if (request(req,"StartSession") || add_identity(req,pair,"HostID") || add_identity(req,pair,"SystemBUID") || cp_ld_request(&c->lockdown,req,response,5000)) goto done;
+    if (request(req,"StartSession") || add_identity(req,pair,"HostID") || add_identity(req,pair,"SystemBUID") || cp_ld_request(&c->lockdown,req,response,20000)) goto done;
     id=cp_plist_find(response,0,"EnableSessionSSL");if (id<0 || response->nodes[id].kind!=CP_P_BOOL || !response->nodes[id].integer) goto done;
     if (mmi_ld_detach(&c->lockdown,&stream)) goto done;
     puts("lockdown_step=session_tls");
-    tls=cp_tls_open(&stream,key,kn,cert,cn,ssl,crypto,5000,error,capacity);if (!tls) goto done;
+    tls=cp_tls_open(&stream,key,kn,cert,cn,ssl,crypto,30000,error,capacity);if (!tls) goto done;
     if (cp_tls_stream(tls,&stream)) goto done;
     if (mmi_ld_init(&c->lockdown,&stream,131072)) { stream.close(stream.context);goto done; }
     puts("lockdown_step=start_carkit_service");
-    if (request(req,"StartService") || add_text(req,0,"Service","com.apple.carkit.service") || cp_ld_request(&c->lockdown,req,response,5000)) goto done;
+    if (request(req,"StartService") || add_text(req,0,"Service","com.apple.carkit.service") || cp_ld_request(&c->lockdown,req,response,20000)) goto done;
     id=cp_plist_find(response,0,"Port");if (id<0 || response->nodes[id].kind!=CP_P_UINT || !response->nodes[id].integer || response->nodes[id].integer>65535) goto done;port=(uint16_t)response->nodes[id].integer;
     service_ssl=0;id=cp_plist_find(response,0,"EnableServiceSSL");if (id>=0) { if (response->nodes[id].kind!=CP_P_BOOL) goto done;service_ssl=!!response->nodes[id].integer; }
     puts("lockdown_step=connect_carkit");
-    if (cp_phone_connect(phone,port,5000,&stream)) goto done;
-    if (service_ssl) { tls=cp_tls_open(&stream,key,kn,cert,cn,ssl,crypto,5000,error,capacity);if (!tls) goto done;if (cp_tls_stream(tls,&stream)) goto done; }
+    if (cp_phone_connect(phone,port,15000,&stream)) goto done;
+    if (service_ssl) { tls=cp_tls_open(&stream,key,kn,cert,cn,ssl,crypto,30000,error,capacity);if (!tls) goto done;if (cp_tls_stream(tls,&stream)) goto done; }
     c->service=stream;memset(out,0,sizeof(*out));out->context=c;out->read=service_read;out->write=service_write;out->now_ms=service_clock;out->close=service_close;c=NULL;rc=0;
 done:
     if (c) service_close(c);if (req) { memset(req,0,sizeof(*req));free(req); }if (response) { memset(response,0,sizeof(*response));free(response); }return rc;
