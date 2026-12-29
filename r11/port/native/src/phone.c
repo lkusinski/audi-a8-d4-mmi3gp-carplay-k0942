@@ -116,6 +116,10 @@ static ptrdiff_t send_stream(void *context,const uint8_t *data,size_t length,uin
     struct connection *c=context;struct cp_phone *p=c->phone;uint64_t start=now();size_t n;int rc;
     if (!data || !length || !timeout || timeout>300000 || !start) return -1;
     for (;;) {
+        /* Drain any pending phone IN frames before queueing the next OUT
+         * segment. A multi-segment TLS/iAP2 record can otherwise fill the
+         * phone's IN path with ACKs while it stops reading OUT. */
+        { int dr=pump(p,now(),2); if (dr<0) return -1; }
         n=0;rc=mmi_mux_host_send(&p->host,c->handle,data,length,&n,now());
         if (rc<0) { fprintf(stderr,"mux_stream_send_error=%d\n",rc);return stream_failure(c,rc); }if (n) return (ptrdiff_t)n;
         rc=pump(p,start,timeout);if (rc) return rc;
