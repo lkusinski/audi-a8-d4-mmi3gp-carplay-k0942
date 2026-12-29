@@ -194,6 +194,8 @@ struct cp_phone *cp_phone_open(const struct cp_usb_info *info,char *error,size_t
     p->rx_thread_started=1;
     memset(&t,0,sizeof(t));t.context=p;t.write_all=send_usb;t.close_transport=close_usb;t.diagnostic=mux_diagnostic;
     if (mmi_mux_host_init(&p->host,&t)) { close_usb(p);free(p);return NULL; }
+    { uint64_t seed=now() ^ (uint64_t)(uintptr_t)p * UINT64_C(0x9e3779b97f4a7c15);
+      p->host.next_source_port=(uint16_t)(10000u + (unsigned)((seed>>16)%40000u)); }
     start=p->last=now();
     if (!start || mmi_mux_host_start(&p->host,start,5000)) goto failed;
     while (p->host.state==MMI_MUX_HOST_WAIT_VERSION) if (pump(p,start,5000)) goto failed;
