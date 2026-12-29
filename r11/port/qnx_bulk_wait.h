@@ -14,6 +14,10 @@ struct bulk_wait {
 typedef int (*bulk_submit_fn)(struct usbd_urb *,struct usbd_pipe *,
     void (*)(struct usbd_urb *,struct usbd_pipe *,void *),void *,_uint32);
 typedef int (*bulk_status_fn)(struct usbd_urb *,_uint32 *,_uint32 *);
+typedef int (*bulk_abort_fn)(struct usbd_pipe *);
+#ifndef USBD_TIME_INFINITY
+#define USBD_TIME_INFINITY 0u
+#endif
 
 static void bulk_notification(struct usbd_urb *urb,struct usbd_pipe *pipe,void *cookie)
 {
@@ -38,6 +42,7 @@ static int bulk_completion_result(int rc,_uint32 status,_uint32 actual,
 }
 
 static int bulk_transfer(struct bulk_wait *wait,bulk_submit_fn submit,bulk_status_fn query,
+                         bulk_abort_fn abort_pipe,
                          struct usbd_urb *urb,struct usbd_pipe *pipe,_uint32 timeout,
                          _uint32 requested,int input,const char *name,_uint32 *actual)
 {
@@ -57,12 +62,13 @@ static int bulk_transfer(struct bulk_wait *wait,bulk_submit_fn submit,bulk_statu
         fprintf(stderr,"usb_bulk path=%s phase=clock errno=%d\n",name,errno);
         return -1;
     }
-    /* Driver timeout plus a bounded allowance for dispatching its callback. */
-    until.tv_sec+=timeout/1000+1;
+    /* Submit with no driver timeout; time out in user space and abort the
+       pipe on expiry, so io-usb never sees an expired bulk URB. */
+    until.tv_sec+=timeout/1000;
     until.tv_nsec+=(timeout%1000)*1000000L;
     if (until.tv_nsec>=1000000000L) { ++until.tv_sec; until.tv_nsec-=1000000000L; }
     wait->pending=1;
-    rc=submit(urb,pipe,bulk_notification,wait,timeout);
+    rc=submit(urb,pipe,bulk_notification,wait,USBD_TIME_INFINITY);
     if (rc) {
         wait->pending=0;
         fprintf(stderr,"usb_bulk path=%s phase=submit rc=%d requested=%lu\n",
@@ -71,6 +77,26 @@ static int bulk_transfer(struct bulk_wait *wait,bulk_submit_fn submit,bulk_statu
     }
     do { rc=sem_timedwait(&wait->done,&until); } while (rc && errno==EINTR);
     if (rc) {
+        if (rc==-1 && errno==ETIMEDOUT) {
+            if (abort_pipe && pipe) (void)abort_pipe(pipe);
+            if (clock_gettime(CLOCK_REALTIME,&until)) {
+                fprintf(stderr,"usb_bulk path=%s phase=timeout_clock errno=%d requested=%lu\n",
+                        name,errno,(unsigned long)requested);
+                return -1;
+            }
+            until.tv_sec+=1;
+            do { rc=sem_timedwait(&wait->done,&until); } while (rc && errno==EINTR);
+            if (!rc) {
+                wait->pending=0;
+                rc=query(urb,&status,actual);
+                fprintf(stderr,"usb_bulk path=%s phase=timeout_abort requested=%lu status=0x%08lx actual=%lu\n",
+                        name,(unsigned long)requested,(unsigned long)status,(unsigned long)*actual);
+                return -1;
+            }
+            fprintf(stderr,"usb_bulk path=%s phase=timeout_no_completion requested=%lu\n",
+                    name,(unsigned long)requested);
+            return -1;
+        }
         fprintf(stderr,"usb_bulk path=%s phase=callback_wait errno=%d requested=%lu\n",
                 name,errno,(unsigned long)requested);
         return -1;

@@ -183,3 +183,42 @@ No commits yet contain secrets; repo has source only.
   - `docs/30-samochody/a8-mmi3gp-reloaded-2026-12-23.md`
   - `DZIENNIK.md`
   - `docs/30-samochody/dzienniki/audi-a8-d4.md`
+
+---
+
+## 9. GitHub research findings (2026-12-29, later evening)
+
+Public projects reviewed (clones under `/tmp/opencode/research/`, not committed):
+
+- **`johnsonliu51/audi-mmi3g-research`**
+  - `main` / RX22: live CarPlay picture reported on K0742; `docs/field-results.md`, `docs/shared-research.md`.
+  - Unmerged branch `research/rx35-rx36-usb`: `research/rx35/rx35.patch` (USBMux polling during video processing, 12 s ACK deadline for small live records, pairing-cache parent permission repair) and `research/rx36` (read-only PCI/controller survey; stock startup uses EHCI/OHCI host drivers).
+  - Branch `r11-pairing-reliability`/PR1 documents earlier pairing timing experiments; ours already goes beyond it.
+  - Open issue #2 points to `rtammekivi/mmi3g-endgame` (H.264/PCM/controls), and a comment points to `rivit98/audi-MMI-tools` (native Android Auto on MMI 3G+) and `josemalm32/bmw-cic-androidauto`.
+- **`wdijahah/bmw-cic-mmi`** — GPL-3.0 `cpl/` wired+wireless CarPlay on BMW CIC (same QNX 6.3.2 SH4 / DM642 / NXP ISP1561-1562 class hardware). **Most valuable findings:**
+  - QNX `io-usb` can **hang**: bulk transfers never complete while io-usb threads are idle and EHCI shows no error; io-usb reports no removal. They submit **all bulk URBs with `USBD_TIME_INFINITY`**, enforce timeouts in user space, keep bulk IN submitted across read timeouts (never driver-timeout/cancel it), and on bulk OUT timeout call `usbd_abort_pipe()` and wait for the completion. If OUT timed out and no IN completed for ~4.5 s they mark the link dead.
+  - Recovery from a hung link: cycle EHCI port power off/on (`PORTSC` via PCI config/BAR), then as fallback SIGKILL `/sbin/io-usb`, disable controller interrupts/bus mastering, reset OHCI/EHCI, and respawn io-usb. Our A8 MMI uses NXP **ISP1561** (same vendor `0x1131`, family `0x1561/0x1562`); local docs confirm `io-usb` EHCI+OHCI. This recovery is not yet ported into our tree.
+  - Their `usbmux.c` uses a dedicated reader thread, 48 KiB MTU, window `0x0200 << 8` (131072, same as our `MUX_WINDOW_UNIT 256`), one ACK after SYN+ACK, no per-send ACK wait; carkit stream writes are limited to **256-byte pieces**.
+  - NCM: the communication interface interrupt endpoint must be read until `NETWORK_CONNECTION (connected=1)` **and** `CONNECTION_SPEED_CHANGE (down/up non-zero, 100 Mbit/s)` before bulk OUT; without it the phone takes no NCM bulk OUT and sends nothing. Also keep NCM bulk IN requests **≤16384 bytes**; 32768-byte NCM bulk IN reads crash io-usb regardless of notifications.
+  - Lockdown: save the `EscrowBag` returned by Pair into the pair record; retry fresh lockdown connections if the phone resets the first connection right after the CarPlay mode switch (seen on iPhone 17 Pro Max); retry Pair while the phone returns `PairingDialogResponsePending`/`PasswordProtected` by closing/reopening the connection (~1 s); clear/regenerate pair record once on `InvalidHostID`/`InvalidPairRecord`.
+  - FAQ: wired CarPlay not starting is almost always the cable (use a short USB 2.0 data cable; try several).
+- **`shilapi/xcertplay` (DiPlay) 1.4.2** — current Kotlin reference for usbmux/Lockdown/CarKit: reader thread + synchronized writes, max frame 65536, 2 s USB write timeout, `StartSession`/TLS/`StartService` flow same as ours; `LockdownPairingClient` retries pending Pair on fresh connections and stores `EscrowBag`; `LockdownCarKitClient` keeps the lockdown session alive as long as the carkit stream is open. It sends `SetValue UntrustedHostBUID` before Pair (which our iPhone rejected, so we keep that skipped).
+- **`rivit98/audi-MMI-tools`** — native Android Auto on MMI 3G+ (P1001); `docs/usb-stack.md` documents the same MMI io-usb/libusbdi behavior (single event thread, async bulk, `EBUSY` close/detach retry, media-launcher reset/detach races, `usbd_connect` wildcard), `docs/hw-vid-research.md` covers DM642 720p/800×480 limits and RAM patches. Useful later for display/audio/input; P1001 addresses must be re-confirmed on K0942.
+- **`eeyrnt/openmmi-3gplus`** and **`rtammekivi/mmi3g-endgame`** — H.264 High Profile/DM642, PCM/controls references; endgame is 3G High (not 3G+), openmmi has desktop validation only.
+- **`Ervins29/mmi3gp-carplay`** — GPL-3.0 scaffold (usbmux/lockdown/iAP2/AirPlay/lwIP layout), no implementation yet.
+
+### Changes applied to our tree after research (local `test36`, built, NOT yet run)
+
+- `r11/port/qnx_bulk_wait.h`: bulk URBs submitted with `USBD_TIME_INFINITY`; timeouts enforced in user space; on TX timeout abort pipe and wait up to 1 s for the completion (leave pending/quarantine only if callback never comes); completion diagnostics added.
+- `r11/port/native/src/usb_qnx.c`: RX URB now submitted with `USBD_TIME_INFINITY`, stays pending across read timeouts (no 2 s driver timeout/cancel); removed the old 3.5 s RX stall abort; TX passes `usbd_abort_pipe`.
+- `r11/port/stack_test.c`: NCM bulk_out uses the same infinity/abort bulk path.
+- `r11/port/ncm_notice.h`: relaxed notification parser (removed strict `p[0]==0xa1` and `wIndex==3` checks) so iPhone `NETWORK_CONNECTION`/`CONNECTION_SPEED_CHANGE` notifications can actually make `notice_ready()` true instead of being counted as `ignored=1..4`.
+- Local build: `build/r11-test36/mmi-carplay-live` (cksum `3000326697 564657`); not uploaded/run because MMI is off and SSH access needs the SD card/hook recovery.
+
+### Recommended next steps from research
+
+1. When MMI/SSH is back: upload/run test36; verify whether USB stalls disappear with `USBD_TIME_INFINITY` and whether NCM reports `ncm_notify=ready` (connected + speed) instead of `ignored`.
+2. If USB still hangs: port BMW's io-usb recovery (EHCI port cycle via NXP ISP1561 PCI registers; fallback io-usb restart with Audi starter args `-c -d ehci -d ohci pindex=0,dis_sf,pindex=1,dis_sf`) and/or add a link-dead marker + fresh process retry.
+3. Add EscrowBag to saved pair record; add fresh-connection retry after mode switch and pending Pair handling; keep carkit lockdown session alive if needed.
+4. Try a different short USB 2.0 data cable/adapter; keep iPhone unlocked.
+5. Later video/audio/input: use `rivit98/audi-MMI-tools` + `openmmi` findings for DM642 H.264 profile path and 800×480 RAM-patch caveats; confirm P1001 addresses on K0942.

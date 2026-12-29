@@ -31,3 +31,13 @@ USB** (no Bluetooth pairing needed).
 
 No MFi identity/certificates, `pair.plist`, private keys, raw logs or VIN.
 Upstream `LICENSE` and SPDX headers are preserved.
+
+
+## Research references (2026-12-29)
+
+- `wdijahah/bmw-cic-mmi` — QNX 6.3.2/SH4 CarPlay on BMW CIC: `USBD_TIME_INFINITY` bulk handling, io-usb hang recovery (EHCI port cycle / io-usb restart), NCM notification/endpoint rules, pair-record EscrowBag.
+- `shilapi/xcertplay` (DiPlay) — current usbmux/Lockdown/CarKit reference implementation.
+- `johnsonliu51/audi-mmi3g-research` — upstream RX22 plus unmerged `research/rx35-rx36-usb` branch.
+- `rivit98/audi-MMI-tools`, `eeyrnt/openmmi-3gplus`, `rtammekivi/mmi3g-endgame`, `Ervins29/mmi3gp-carplay` — MMI 3G+ video/DSP/USB/CarPlay-lineage research.
+
+See section 9 of [`HANDOFF-K0942.md`](HANDOFF-K0942.md) for details and applied test36 changes.

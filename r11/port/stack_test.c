@@ -900,7 +900,7 @@ static int bulk_write(struct bulk *b,const unsigned char *p,size_t n){
  memcpy(b->txbuf,p,n);
  rc=b->setup_bulk(b->tx,URB_DIR_OUT,b->txbuf,(_uint32)n);
  if(rc){printf("usb_bulk path=ncm_out phase=setup rc=%d\n",rc);return -1;}
- rc=bulk_transfer(&b->tx_wait,b->c->a.io,b->c->a.status,b->tx,b->out,1000,
+ rc=bulk_transfer(&b->tx_wait,b->c->a.io,b->c->a.status,b->c->a.abort_pipe,b->tx,b->out,1000,
                   (_uint32)n,0,"ncm_out",&actual);
  if(rc==1 && !actual)b->tx_timeouts++;
  return rc;

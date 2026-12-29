@@ -23,10 +23,9 @@ static int notice_feed(struct notice_state *s,const unsigned char *p,size_t n){
   return notice_ready(s);
  }
  while(n){
-  if(n<8 || p[0]!=0xa1)return -1;
+  if(n<8)return -1;
   len=p[6]+256u*p[7];
-  if(p[4]!=3 || p[5]!=0){s->ignored++;return 0;}
-  if(p[1]==0){
+  if(p[1]==0x00){
    if(len || p[2]>1 || p[3])return -1;
    s->connected=p[2];
    if(!s->connected)s->down=s->up=0;

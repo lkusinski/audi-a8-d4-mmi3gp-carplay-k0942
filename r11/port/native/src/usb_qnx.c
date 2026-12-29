@@ -15,6 +15,9 @@
 #include "qnx_bulk_wait.h"
 
 #define BUFFER_SIZE 8192u
+#ifndef USBD_TIME_INFINITY
+#define USBD_TIME_INFINITY 0u
+#endif
 struct api {
     int (*connect)(usbd_connect_parm_t *,struct usbd_connection **);
     int (*disconnect)(struct usbd_connection *);
@@ -332,7 +335,7 @@ int cp_usb_write(struct cp_usb *u,const unsigned char *data,size_t length,uint32
         if (!start || !remaining) { fputs("usb_bulk path=mux_out phase=deadline\n",stderr);return -1; }
         rc=u->a.bulk(u->urb,URB_DIR_OUT,u->buffer,(_uint32)chunk);
         if (rc) { fprintf(stderr,"usb_bulk path=mux_out phase=setup rc=%d\n",rc);return -1; }
-        rc=bulk_transfer(&u->bulk_wait,u->a.io,u->a.status,u->urb,u->out,remaining,
+        rc=bulk_transfer(&u->bulk_wait,u->a.io,u->a.status,u->a.abort_pipe,u->urb,u->out,remaining,
                          (_uint32)chunk,0,"mux_out",&actual);
         if (rc || was_removed()) return -1;
         offset+=chunk;
@@ -361,7 +364,7 @@ int cp_usb_read(struct cp_usb *u,unsigned char *data,size_t capacity,size_t *len
         rc=u->a.bulk(u->rx_urb,URB_DIR_IN|URB_SHORT_XFER_OK,u->rx_data,u->rx_request);
         if(rc){printf("mux_rx_setup_error=%d\n",rc);return -1;}
         u->rx_started=start;u->rx_slow=0;w->pending=1;
-        rc=u->a.io(u->rx_urb,u->in,bulk_notification,w,2000);
+        rc=u->a.io(u->rx_urb,u->in,bulk_notification,w,USBD_TIME_INFINITY);
         if(rc){w->pending=0;printf("mux_rx_submit_error=%d\n",rc);return -1;}
     }
     for(;;){
@@ -369,9 +372,7 @@ int cp_usb_read(struct cp_usb *u,unsigned char *data,size_t capacity,size_t *len
         if(errno!=EAGAIN && errno!=EINTR){printf("mux_rx_wait_error=%d\n",errno);return -1;}
         if(was_removed())return -1;
         t=monotonic_ms();
-        if(!t||t<start||t<u->rx_started)return -1;
-        if(t-u->rx_started>=3500){puts("mux_rx_stalled=1 action=abort_and_drain");return -1;}
-        if(t-u->rx_started>=1250&&!u->rx_slow){u->rx_slow=1;puts("mux_rx_late=1 retained=1");}
+        if(!t||t<start)return -1;
         if(t-start>=timeout)return 1;
         nanosleep(&delay,NULL);
     }
