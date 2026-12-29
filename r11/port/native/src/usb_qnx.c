@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "qnx_bulk_wait.h"
+#include "usb_recover_qnx.h"
 
 #define BUFFER_SIZE 8192u
 #ifndef USBD_TIME_INFINITY
@@ -337,7 +338,7 @@ int cp_usb_write(struct cp_usb *u,const unsigned char *data,size_t length,uint32
         if (rc) { fprintf(stderr,"usb_bulk path=mux_out phase=setup rc=%d\n",rc);return -1; }
         rc=bulk_transfer(&u->bulk_wait,u->a.io,u->a.status,u->a.abort_pipe,u->urb,u->out,remaining,
                          (_uint32)chunk,0,"mux_out",&actual);
-        if (rc || was_removed()) return -1;
+        if (rc || was_removed()) { if(!was_removed()) mmi_usb_mark_hang(); return -1; }
         offset+=chunk;
         if (!chunk || (offset==length && length%u->out_packet)) return 0;
     }
@@ -383,7 +384,7 @@ int cp_usb_read(struct cp_usb *u,unsigned char *data,size_t capacity,size_t *len
     if(u->rx_completed<=12 || result<0 || u->rx_slow)
         printf("mux_rx=%u request=%u actual=%lu status=0x%08lx rc=%d result=%d\n",u->rx_completed,u->rx_request,
           (unsigned long)actual,(unsigned long)status,rc,result);
-    if(result<0||was_removed()||actual>capacity)return -1;
+    if(result<0||was_removed()||actual>capacity){ if(!was_removed()) mmi_usb_mark_hang(); return -1; }
     if(actual){memcpy(data,u->rx_data,actual);*length=actual;}
     return result;
 }

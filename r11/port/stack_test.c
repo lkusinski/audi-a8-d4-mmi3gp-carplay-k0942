@@ -500,6 +500,7 @@ static void pause_ms(void *v,unsigned ms){struct timespec t;(void)v;t.tv_sec=ms/
 #include "lwip/ethip6.h"
 #include "netif/ethernet.h"
 #include "qnx_bulk_wait.h"
+#include "usb_recover_qnx.h"
 #include "ncm_parameters.h"
 #include "ncm_notice.h"
 struct notice_pipe {
@@ -1362,6 +1363,7 @@ int main(int argc,char **argv){
  int auth_checked=0,local_ready=0,ipv6_ready=0,control_ready=0;
  int guard_mode=argc==2&&(!strcmp(argv[1],"--display-guard")||!strcmp(argv[1],"--display-guard-trial"));
  int media_mode=argc==2&&(!strcmp(argv[1],"--media-worker")||!strcmp(argv[1],"--media-probe"));
+ int recover_only=argc==2&&!strcmp(argv[1],"--usb-recover");
  int platform_only=argc==2&&!strcmp(argv[1],"--check-platform");
  int link_pending=0,auth_rc=0,link_rc=0;const char *auth_stage="startup",*link_stage="usbmux_open";
  const char *stage="startup",*first_stage;FILE *f;
@@ -1369,7 +1371,7 @@ int main(int argc,char **argv){
  memset(&auth,0,sizeof auth);memset(&c,0,sizeof c);memset(&flow,0,sizeof flow);memset(&usb,0,sizeof usb);
  setvbuf(stdout,NULL,_IOLBF,0);
  automatic=argc==6&&!strcmp(argv[1],"--receiver");
- if(!guard_mode&&!media_mode&&!platform_only&&!(argc==2&&(!strcmp(argv[1],"--phone-first")||!strcmp(argv[1],"--speaker-check")||!strcmp(argv[1],"--panel-sample"))) && !automatic &&
+ if(!guard_mode&&!media_mode&&!recover_only&&!platform_only&&!(argc==2&&(!strcmp(argv[1],"--phone-first")||!strcmp(argv[1],"--speaker-check")||!strcmp(argv[1],"--panel-sample"))) && !automatic &&
     !(argc==6&&(!strcmp(argv[1],"--run")||!strcmp(argv[1],"--pair-and-run")))){
   puts("usage: mmi-carplay-live --panel-sample | --phone-first | --receiver|--run|--pair-and-run IDENTITY_DIR PRIVATE_PAIR_PLIST CRYPTO_LIBRARY LAYER_MANAGER_PID");return 64;
  }
@@ -1379,6 +1381,8 @@ int main(int argc,char **argv){
  if(media_mode)_exit(player_worker(!strcmp(argv[1],"--media-probe")));
  player_set_path(argv[0]);
  if(guard_mode)_exit(mmi_gf_guard_worker(!strcmp(argv[1],"--display-guard")));
+ if(recover_only){ int r=mmi_usb_recover_prepare(); printf("usb_recover_exit=%d\n",r); return r<0?65:0; }
+ if(automatic){ int r=mmi_usb_recover_prepare(); if(r<0)return 65; if(r>0)pause_ms(NULL,1500); }
  if(platform_only){
   extern int rx15_decode_check(void);
   if(mmi_gf_prepare_guard(argv[0],1)||mmi_gf_stream_cleanup_result())return 65;

@@ -46,6 +46,7 @@ port/native/src/auth.c
 port/native/src/der.c
 port/native/src/identity_openssl.c
 port/native/src/usb_qnx.c
+port/native/src/usb_recover_qnx.c
 port/native/src/plist.c
 port/native/src/phone.c
 port/native/src/lockdown.c
