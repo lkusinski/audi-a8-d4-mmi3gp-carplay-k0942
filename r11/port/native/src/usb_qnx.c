@@ -343,12 +343,11 @@ int cp_usb_write(struct cp_usb *u,const unsigned char *data,size_t length,uint32
         if (rc) {
             if (was_removed()) return -1;
             if (u->bulk_wait.timed_out && !u->bulk_wait.pending) {
-                /* Aborted cleanly. A phone that answers no handshake (XactErr)
-                 * needs the endpoint halt cleared and toggles reset (bmw-cic-mmi
-                 * ST_NO_HANDSHAKE / out_recover_halt), otherwise every resend
-                 * hangs too. */
-                int rrc=u->a.reset_pipe?u->a.reset_pipe(u->out):-1;
-                fprintf(stderr,"usb_bulk path=mux_out phase=reset_pipe rc=%d requested=%lu\n",rrc,(unsigned long)chunk);
+                /* Aborted cleanly with actual=0. Report a retryable timeout so
+                 * the mux sender can pump RX/ACK and resend the frame. Do NOT
+                 * reset the pipe blindly: upstream only resets for a diagnosed
+                 * ST_NO_HANDSHAKE (single packet left, QH active, XactErr);
+                 * resetting on other stalls made EHCI traffic worse. */
                 errno=ETIMEDOUT;
                 fprintf(stderr,"usb_bulk path=mux_out phase=timeout_retryable requested=%lu\n",(unsigned long)chunk);
                 return -1;

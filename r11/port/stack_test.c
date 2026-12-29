@@ -960,10 +960,6 @@ static int bulk_write(struct bulk *b,const unsigned char *p,size_t n){
   rc=bulk_transfer(&b->tx_wait,b->c->a.io,b->c->a.status,b->c->a.abort_pipe,b->tx,b->out,700,
                    len,0,"ncm_out",&actual);
   if(rc){
-   if(b->tx_wait.timed_out&&!b->tx_wait.pending){
-    int rrc=b->c->a.reset_pipe?b->c->a.reset_pipe(b->out):-1;
-    printf("usb_bulk path=ncm_out phase=reset_pipe rc=%d requested=%lu\n",rrc,(unsigned long)n);
-   }
    if(b->tx_wait.timed_out)printf("usb_bulk path=ncm_out phase=timeout_drop requested=%lu\n",(unsigned long)n);
    if(rc==1&&!actual)b->tx_timeouts++;
    return rc;
