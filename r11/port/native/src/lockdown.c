@@ -182,7 +182,7 @@ int cp_phone_pair_check_wait(struct cp_phone *phone,const struct cp_plist *pair,
     rc=cp_phone_connect(phone,62078,5000,&stream);if(rc)goto done;
     rc=mmi_ld_init(&channel,&stream,131072);if(rc){stream.close(stream.context);goto done;}
     if (enroll) puts("pair_set_system_buid=skipped_test10");
-    rc=cp_ld_get_value(&channel,"DevicePublicKey",response,8000);
+    rc=cp_ld_get_value(&channel,"DevicePublicKey",response,25000);
     if(rc){printf("pair_recheck_query=%d\n",rc);goto done;}
     id=cp_plist_find(response,0,"Value");actual=cp_plist_bytes(response,id,&an);
     if(!actual||response->nodes[id].kind!=CP_P_DATA||an!=en||memcmp(actual,expected,en)){rc=CP_LD_MALFORMED;goto done;}

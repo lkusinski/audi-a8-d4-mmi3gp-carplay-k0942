@@ -453,8 +453,8 @@ int mmi_mux_host_init(mmi_mux_host *h, const mmi_mux_host_transport *transport)
     memset(h, 0, sizeof(*h));
     h->transport = *transport;
     h->state = MMI_MUX_HOST_IDLE;
-    h->write_timeout_ms = 5000u;
-    h->acknowledgement_timeout_ms = 15000u;
+    h->write_timeout_ms = 15000u;
+    h->acknowledgement_timeout_ms = 30000u;
     h->close_timeout_ms = 5000u;
     h->next_source_port = 1u;
     return MMI_MUX_HOST_OK;
@@ -644,12 +644,10 @@ int mmi_mux_host_send(mmi_mux_host *h, mmi_mux_connection_handle handle,
         return MMI_MUX_HOST_BAD_STATE;
     if (!length) return MMI_MUX_HOST_OK;
     if (c->pair_until_ms && now >= c->pair_until_ms) return MMI_MUX_HOST_TIMEOUT;
-    /* One extra write can release a delayed cumulative ACK for a small
-     * live record. Never replay bytes, extend the oldest deadline or
-     * exceed either the peer window or the per-connection byte cap. */
+    /* Never replay bytes, extend the oldest deadline or exceed either the
+     * peer window or the per-connection byte cap. Larger records (iAP2/TLS)
+     * may need several 218-byte segments before the phone replies. */
     in_flight = c->send_next - c->send_unacknowledged;
-    if (in_flight && c->live && (c->live_extra || in_flight > 256u))
-        return MMI_MUX_HOST_AGAIN;
     budget = c->peer_window;
     if (budget > MMI_MUX_HOST_STREAM_CAPACITY) budget = MMI_MUX_HOST_STREAM_CAPACITY;
     if (in_flight >= budget) return MMI_MUX_HOST_AGAIN;

@@ -337,7 +337,7 @@ int mmi_usb_recover_prepare(void)
     if (access(HANG_MARKER, F_OK) != 0) return 0;
     printf("usb_recover=begin marker=%s\n", HANG_MARKER);
     if (mmi_ehci_port_cycle() == 0) {
-        sleep_ms(3000);
+        sleep_ms(4000);
         unlink(HANG_MARKER);
         printf("usb_recover=port_cycle_ok connected=%d\n", mmi_ehci_connected());
         return 1;

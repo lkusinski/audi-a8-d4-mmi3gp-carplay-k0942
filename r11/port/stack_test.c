@@ -1382,7 +1382,7 @@ int main(int argc,char **argv){
  player_set_path(argv[0]);
  if(guard_mode)_exit(mmi_gf_guard_worker(!strcmp(argv[1],"--display-guard")));
  if(recover_only){ int r=mmi_usb_recover_prepare(); printf("usb_recover_exit=%d\n",r); return r<0?65:0; }
- if(automatic){ int r=mmi_usb_recover_prepare(); if(r<0)return 65; if(r>0)pause_ms(NULL,1500); }
+ if(automatic){ int r=mmi_usb_recover_prepare(); if(r<0)return 65; if(r>0)pause_ms(NULL,2000); }
  if(platform_only){
   extern int rx15_decode_check(void);
   if(mmi_gf_prepare_guard(argv[0],1)||mmi_gf_stream_cleanup_result())return 65;
