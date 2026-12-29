@@ -52,7 +52,7 @@ int cp_rtsp_feed(struct cp_rtsp *p,const unsigned char *data,size_t length)
     if (!p || (!data && length) || p->failed || p->ended) return -1;
     while (length) {
         if (!p->parsed) {
-            c=*data++;--length;if (!c || (c<32 && c!='\r' && c!='\n' && c!='\t') || c>=127 || p->header_used==HEADER_LIMIT) {puts("rtsp_reject=framing");goto failed;}
+            c=*data++;--length;if (!c || (c<32 && c!='\r' && c!='\n' && c!='\t') || c==127 || p->header_used==HEADER_LIMIT) {puts("rtsp_reject=framing");goto failed;}
             p->header[p->header_used++]=c;
             if (p->header_used<4 || memcmp(p->header+p->header_used-4,"\r\n\r\n",4)) continue;
             if (parse(p)) {puts("rtsp_reject=headers");goto failed;}p->parsed=1;

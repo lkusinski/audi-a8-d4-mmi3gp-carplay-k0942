@@ -52,7 +52,7 @@ static int control_data(void *v,const unsigned char *p,size_t n){
  struct mmi_live_service *s=v;
  if(s->closed)return -1;
  if(!s->control_rx){
-  size_t i,lim=n<96?n:96;
+  size_t i,lim=n<512?n:512;
   puts("control_event=first_request_bytes");
   printf("control_first_hex n=%lu hex=",(unsigned long)n);
   for(i=0;i<lim;i++)printf("%02x",p[i]);
