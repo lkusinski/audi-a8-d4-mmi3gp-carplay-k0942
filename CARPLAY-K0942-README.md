@@ -15,6 +15,10 @@ USB** (no Bluetooth pairing needed).
 - SSH access to the test MMI was lost after a power cycle (boot hook not yet
   verified; SSH card may need reinsertion).
 - Full details, test matrix, pitfalls and next steps: [`HANDOFF-K0942.md`](HANDOFF-K0942.md).
+- Later 2026-12-30 documentation split by kind:
+  [`docs/TESTS-2026-12-30.md`](docs/TESTS-2026-12-30.md) (observed tests),
+  [`docs/RESEARCH-2026-12-30-external.md`](docs/RESEARCH-2026-12-30-external.md) (external research),
+  [`docs/PLAN-2026-12-30-hypotheses.md`](docs/PLAN-2026-12-30-hypotheses.md) (hypotheses and plan).
 
 ## Layout
 

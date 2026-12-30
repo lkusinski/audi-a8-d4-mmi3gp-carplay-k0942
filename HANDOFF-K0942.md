@@ -5,6 +5,11 @@
 **Code:** RX22 (`johnsonliu51/audi-mmi3g-research`) adapted for K0942_4 in `/home/dev/OBD2/.mmi_backup/carplay-dev/RX22-clean/`.
 **GitHub:** `https://github.com/lkusinski/audi-a8-d4-mmi3gp-carplay-k0942`
 
+**Later 2026-12-30 documentation (kept separate by kind):**
+- Observed test results/facts: [`docs/TESTS-2026-12-30.md`](docs/TESTS-2026-12-30.md)
+- External GitHub/paper research (not our tests): [`docs/RESEARCH-2026-12-30-external.md`](docs/RESEARCH-2026-12-30-external.md)
+- Hypotheses and plan (not test results): [`docs/PLAN-2026-12-30-hypotheses.md`](docs/PLAN-2026-12-30-hypotheses.md)
+
 ---
 
 ## 2026-12-30 01:13 CET — update (latest)
