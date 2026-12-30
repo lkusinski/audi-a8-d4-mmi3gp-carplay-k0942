@@ -1,11 +1,19 @@
 # Audi A8 D4 MMI 3G+ (K0942_4) — native wired Apple CarPlay handoff
 
-**Date:** 2026-12-29 (final update 21:38 CET)
+**Date:** 2026-12-30 01:13 CET (update after 2026-12-29/30 tests; previous final 2026-12-29 21:38 CET)
 **Goal:** native **wired** Apple CarPlay on Audi A8 D4 MMI 3G+ `HN+R_EU_AU_K0942_4`, over USB only (no Bluetooth pairing required), without touching the existing working Android Auto setup.
 **Code:** RX22 (`johnsonliu51/audi-mmi3g-research`) adapted for K0942_4 in `/home/dev/OBD2/.mmi_backup/carplay-dev/RX22-clean/`.
 **GitHub:** `https://github.com/lkusinski/audi-a8-d4-mmi3gp-carplay-k0942`
 
 ---
+
+## 2026-12-30 01:13 CET — update (latest)
+
+- **Reached:** `stage=iap2_authenticated` (`AA05+1D02`), AirPlay `POST /pair-setup` + `pair-verify`, `stage=initial_setup event_port=49154 timing_port=49153`, `rtsp_step=setup status=200` (7 RTSP exchanges, test50 attempt5). No video frame yet.
+- **Commits (this repo, up to `156fe82`):** RX mux thread + retryable bulk OUT with RX/ACK pump; NCM RX thread; NCM TX writer thread (drop stalled frame); NTB16 align 28; RTSP UTF-8 headers; EHCI full reset during port-cycle + hang marker; blind `usbd_reset_pipe` tested & reverted.
+- **Root cause research:** `wdijahah/bmw-cic-mmi` issue #25 + `milestone` branch: QNX EHCI bulk OUT `no completion in 5000 ms` = ST_NO_HANDSHAKE / ST_NOT_LOADED; `usbd_reset_pipe` only for diagnosed ST_NO_HANDSHAKE; otherwise port power-cycle + EHCI reset (and io-usb restart fallback). Known hangs even on working BMW builds (every ~80 s–23 min).
+- **Colleague stack:** built `d4rpx1/MMI-3G-Plus-reloaded` (`mmi-wired` + `cp-view`) with SH4 toolchain and ran on MMI: display layer 90 OK (800x480), receiver paired iPhone (iOS 27.0.1), same USB link hang before full session. Patched receiver reconnect loop + real RX22 EHCI recovery; recovery cycles work but session dies at lockdown/StartSession. See local `.mmi_backup/carplay-dev/results-2026-12-30/` (logs, patched sources, binaries, README; not committed).
+- **MMI state:** test processes stopped; stock `vdev-medialaunch` / `io-fs-media -d ipod` still stopped from tests — reboot MMI to restore stock UI and clear layer 90.
 
 ## 1. Platform / hardware
 
